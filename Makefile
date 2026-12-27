@@ -6,7 +6,7 @@ _HASH := \#
 _UPDATE_VERSION_STAMP := $(shell printf '$(_HASH)pragma once\n$(_HASH)define WARPGRID_VERSION "%s"\n' "$(WARPGRID_VERSION)" > src/version_stamp.hpp.tmp && (cmp -s src/version_stamp.hpp.tmp src/version_stamp.hpp 2>/dev/null && rm -f src/version_stamp.hpp.tmp || mv src/version_stamp.hpp.tmp src/version_stamp.hpp))
 NOCUDA_IS_WIN := $(if $(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S))$(findstring CYGWIN,$(UNAME_S)),1,0)
 COMMON_HDRS := src/auth.hpp src/cold_moe_cache.hpp src/models/inkling/config.hpp src/models/qwen4/config.hpp src/models/ergo/config.hpp src/models/nemochonk/config.hpp src/models/nemochonk/mtp_shortlist.hpp src/models/ergo/hicache.hpp src/models/muse_glimmer/config.hpp src/models/glm_loop/config.hpp src/models/glm_loop/reference.hpp src/models/hy4_flash/config.hpp src/models/hy4_flash/batch_plan.hpp src/models/hy4_flash/dfly_config.hpp src/models/hy4_flash/dfly_reference.hpp src/models/hy4_flash/reference.hpp src/dashboard_html.hpp src/http_server_common.hpp src/hw_affinity.hpp src/json.hpp src/json_schema_grammar.hpp src/loop_guard.hpp src/mobile_memory_policy.hpp src/plugin_abi.h src/plugin_loader.hpp src/prefill_scout.hpp src/prefix_cache.hpp src/ssd_prefix_cache.hpp src/storage_preflight.hpp src/safetensors.hpp src/sampling.hpp src/telemetry.hpp src/memory_budget.hpp src/expert_eviction.hpp src/qwen4_expert_stream.hpp src/runtime_profile.hpp src/models/inkling/cuda/model.hpp src/tokenizer.hpp src/unicode_tables.hpp src/server.hpp src/tp_comm.hpp src/vision_preprocess.hpp src/win32_compat.hpp src/gguf_loader.hpp src/gguf_arm64_tile.hpp src/gguf_sme2_stream.hpp src/simd_activation.hpp src/draft_cost_gate.hpp src/metal/gguf_metal.hpp src/model_family.hpp src/generic_model.hpp src/ngram_drafter.hpp src/lifecycle.hpp src/version_stamp.hpp src/vulkan/spv_builder.hpp src/vulkan/vulkan_mobile_plan.hpp src/models/hy4_flash/fitq2_layout.hpp src/models/hy4_flash/vision.hpp
-COMMON_HDRS += src/expert_offload.hpp src/expert_pool.hpp src/cluster_discovery.hpp src/async_io.hpp src/predictive_tier_orchestrator.hpp src/ds_cold_moe.hpp src/models/qwen4/loop_sidecar.hpp src/hicache_policy.hpp src/models/qwen4/hicache_policy.hpp src/deepseek_unicode_tables.hpp src/rank_cache.hpp src/cache_reclaim.hpp src/ds_tp_comm.hpp src/tier_policy.hpp src/auto_optimize.hpp src/csa2_indexer_tile.hpp src/reap_profile.hpp src/host_test_filter.hpp src/exl3_format.hpp src/exl3_math.hpp src/fitq_format.hpp src/fitq2_format.hpp src/fitq2_loader.hpp src/fitq_loader.hpp src/ct_int4_format.hpp src/models/qwen4/fitq_weights.hpp src/dflash2/config.hpp src/dspark_sampled_chain.hpp src/elastic_decode.hpp src/warplink_ws.hpp src/pp_comm.hpp src/pp_wan_scheduler.hpp src/ha_proxy.hpp src/dsml_stream.hpp
+COMMON_HDRS += src/expert_offload.hpp src/expert_pool.hpp src/cluster_discovery.hpp src/async_io.hpp src/predictive_tier_orchestrator.hpp src/ds_cold_moe.hpp src/models/qwen4/loop_sidecar.hpp src/hicache_policy.hpp src/models/qwen4/hicache_policy.hpp src/deepseek_unicode_tables.hpp src/rank_cache.hpp src/cache_reclaim.hpp src/ds_tp_comm.hpp src/tier_policy.hpp src/auto_optimize.hpp src/csa2_indexer_tile.hpp src/reap_profile.hpp src/host_test_filter.hpp src/exl3_format.hpp src/exl3_math.hpp src/fitq_format.hpp src/fitq2_format.hpp src/fitq2_loader.hpp src/fitq_loader.hpp src/ct_int4_format.hpp src/models/qwen4/fitq_weights.hpp src/dflash2/config.hpp src/dspark_sampled_chain.hpp src/elastic_decode.hpp src/warplink_ws.hpp src/pp_comm.hpp src/pp_wan_scheduler.hpp src/ha_proxy.hpp src/dsml_stream.hpp src/chat_template_registry.hpp src/model_config_loader.hpp src/speculative_driver.hpp src/model_backend.hpp src/server_runner.hpp
 
 ifeq ($(UNAME_S),Darwin)
 CXX := clang++
@@ -25,10 +25,10 @@ CXXFLAGS += -DWARPGRID_METAL_PRECOMPILED
 OBJCXXFLAGS += -DWARPGRID_METAL_PRECOMPILED
 METAL_EMBED_HDR := src/metal/kernels_metallib_embed.hpp
 
-src/metal/inkling_kernels.air: src/models/inkling/metal/kernels.metal
+src/metal/inkling_kernels.air: src/models/inkling/metal/kernels.metal src/metal/kernel_primitives.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -c src/models/inkling/metal/kernels.metal -o src/metal/inkling_kernels.air
 
-src/metal/qwen4_kernels.air: src/models/qwen4/metal/kernels.metal
+src/metal/qwen4_kernels.air: src/models/qwen4/metal/kernels.metal src/metal/kernel_primitives.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -c src/models/qwen4/metal/kernels.metal -o src/metal/qwen4_kernels.air
 
 src/metal/exl3_kernels.air: src/metal/exl3_kernels.metal src/metal/quant_skeleton.metal
@@ -43,13 +43,13 @@ src/metal/gguf_kernels.air: src/metal/gguf_kernels.metal src/metal/quant_skeleto
 src/metal/deepseek_v41_kernels.air: src/metal/deepseek_v41_kernels.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -c src/metal/deepseek_v41_kernels.metal -o src/metal/deepseek_v41_kernels.air
 
-src/metal/muse_glimmer_kernels.air: src/models/muse_glimmer/metal/kernels.metal
+src/metal/muse_glimmer_kernels.air: src/models/muse_glimmer/metal/kernels.metal src/metal/kernel_primitives.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -c src/models/muse_glimmer/metal/kernels.metal -o src/metal/muse_glimmer_kernels.air
 
-src/metal/nemochonk_kernels.air: src/models/nemochonk/metal/kernels.metal
+src/metal/nemochonk_kernels.air: src/models/nemochonk/metal/kernels.metal src/metal/kernel_primitives.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -c src/models/nemochonk/metal/kernels.metal -o src/metal/nemochonk_kernels.air
 
-src/metal/hy4_flash_kernels.air: src/models/hy4_flash/metal/kernels.metal src/metal/quant_skeleton.metal
+src/metal/hy4_flash_kernels.air: src/models/hy4_flash/metal/kernels.metal src/metal/quant_skeleton.metal src/metal/kernel_primitives.metal
 	xcrun -sdk macosx metal -std=$(METAL_STD) -O2 -fno-fast-math -Isrc/metal -c src/models/hy4_flash/metal/kernels.metal -o src/metal/hy4_flash_kernels.air
 
 src/metal/kernels.metallib: src/metal/inkling_kernels.air src/metal/qwen4_kernels.air src/metal/exl3_kernels.air src/metal/fitq_kernels.air src/metal/gguf_kernels.air src/metal/deepseek_v41_kernels.air src/metal/muse_glimmer_kernels.air src/metal/nemochonk_kernels.air src/metal/hy4_flash_kernels.air
@@ -60,8 +60,8 @@ src/metal/kernels_metallib_embed.hpp: src/metal/kernels.metallib
 else
 METAL_EMBED_HDR := src/metal/kernels_source_embed.hpp
 
-src/metal/kernels_source_embed.hpp: src/models/inkling/metal/kernels.metal src/models/qwen4/metal/kernels.metal src/metal/quant_skeleton.metal src/metal/exl3_kernels.metal src/metal/fitq_kernels.metal src/metal/gguf_kernels.metal src/metal/deepseek_v41_kernels.metal src/models/muse_glimmer/metal/kernels.metal src/models/nemochonk/metal/kernels.metal src/models/hy4_flash/metal/kernels.metal
-	cat src/models/inkling/metal/kernels.metal src/models/qwen4/metal/kernels.metal src/metal/quant_skeleton.metal src/metal/exl3_kernels.metal src/metal/fitq_kernels.metal src/metal/gguf_kernels.metal src/metal/deepseek_v41_kernels.metal src/models/muse_glimmer/metal/kernels.metal src/models/nemochonk/metal/kernels.metal src/models/hy4_flash/metal/kernels.metal | sed '/^#include "quant_skeleton\.metal"$$/d' | xxd -i | sed -e '1s/^/static const unsigned char kMetalSourceBytes[] = {\n/' -e '$$s/$$/\n};\nstatic const unsigned int kMetalSourceLen = sizeof(kMetalSourceBytes);/' > src/metal/kernels_source_embed.hpp
+src/metal/kernels_source_embed.hpp: src/metal/kernel_primitives.metal src/models/inkling/metal/kernels.metal src/models/qwen4/metal/kernels.metal src/metal/quant_skeleton.metal src/metal/exl3_kernels.metal src/metal/fitq_kernels.metal src/metal/gguf_kernels.metal src/metal/deepseek_v41_kernels.metal src/models/muse_glimmer/metal/kernels.metal src/models/nemochonk/metal/kernels.metal src/models/hy4_flash/metal/kernels.metal
+	cat src/metal/kernel_primitives.metal src/models/inkling/metal/kernels.metal src/models/qwen4/metal/kernels.metal src/metal/quant_skeleton.metal src/metal/exl3_kernels.metal src/metal/fitq_kernels.metal src/metal/gguf_kernels.metal src/metal/deepseek_v41_kernels.metal src/models/muse_glimmer/metal/kernels.metal src/models/nemochonk/metal/kernels.metal src/models/hy4_flash/metal/kernels.metal | sed -e '/^#include "quant_skeleton\.metal"$$/d' -e '/^#include "\.\.\/\.\.\/\.\.\/metal\/kernel_primitives\.metal"$$/d' | xxd -i | sed -e '1s/^/static const unsigned char kMetalSourceBytes[] = {\n/' -e '$$s/$$/\n};\nstatic const unsigned int kMetalSourceLen = sizeof(kMetalSourceBytes);/' > src/metal/kernels_source_embed.hpp
 endif
 
 src/main.o: src/main.cpp $(COMMON_HDRS) src/models/inkling/metal/model.hpp src/models/qwen4/metal/model.hpp src/models/muse_glimmer/metal/model.hpp src/models/nemochonk/metal/model.hpp src/models/hy4_flash/metal/model.hpp src/metal/deepseek_v41_metal.hpp src/deepseek_server.hpp
@@ -134,7 +134,7 @@ CXXFLAGS := -O3 -std=c++20 -Isrc -I$(ROCM_PATH)/include -DWARPGRID_ROCM -DHIPBLA
 HIPFLAGS := $(CXXFLAGS) $(ROCM_OFFLOAD_FLAGS)
 LDFLAGS := -L$(ROCM_PATH)/lib -Wl,-rpath,$(ROCM_PATH)/lib -lhipblas -lhipblaslt -lamdhip64 -lpthread -ldl $(URING_LDFLAGS)
 
-ROCM_HDRS := src/models/hy4_flash/rocm/load_checks.hpp src/models/hy4_flash/rocm/kernels.hpp src/models/hy4_flash/rocm/model.hpp src/dflash2/rocm/kernels.hpp src/dflash2/rocm/engine.hpp src/models/inkling/rocm/model.hpp src/models/inkling/rocm/kernels.hpp src/models/inkling/rocm/dspark.hpp src/models/qwen4/rocm/model.hpp src/models/qwen4/rocm/kernels.hpp src/models/qwen4/rocm/cold_moe_offload.hpp src/models/muse_glimmer/rocm/model.hpp src/models/muse_glimmer/rocm/kernels.hpp src/models/muse_glimmer/rocm/dflash2.hpp src/models/nemochonk/rocm/model.hpp src/models/nemochonk/rocm/kernels.hpp src/models/nemochonk/rocm/dsa_kernels.hpp src/models/nemochonk/rocm/dflash2.hpp src/rocm/kernels_exl3.hpp src/rocm/kernels_fitq.hpp src/rocm/deepseek_v41_kernels.hpp src/rocm/deepseek_v41_rocm.hpp src/deepseek_config.hpp src/deepseek_server.hpp src/engram.hpp src/gguf.hpp src/model_backend.hpp
+ROCM_HDRS := src/rocm/kernel_primitives.hiph src/models/hy4_flash/rocm/load_checks.hpp src/models/hy4_flash/rocm/kernels.hpp src/models/hy4_flash/rocm/model.hpp src/dflash2/rocm/kernels.hpp src/dflash2/rocm/engine.hpp src/models/inkling/rocm/model.hpp src/models/inkling/rocm/kernels.hpp src/models/inkling/rocm/dspark.hpp src/models/qwen4/rocm/model.hpp src/models/qwen4/rocm/kernels.hpp src/models/qwen4/rocm/cold_moe_offload.hpp src/models/muse_glimmer/rocm/model.hpp src/models/muse_glimmer/rocm/kernels.hpp src/models/muse_glimmer/rocm/dflash2.hpp src/models/nemochonk/rocm/model.hpp src/models/nemochonk/rocm/kernels.hpp src/models/nemochonk/rocm/dsa_kernels.hpp src/models/nemochonk/rocm/dflash2.hpp src/rocm/kernels_exl3.hpp src/rocm/kernels_fitq.hpp src/rocm/deepseek_v41_kernels.hpp src/rocm/deepseek_v41_rocm.hpp src/deepseek_config.hpp src/deepseek_server.hpp src/engram.hpp src/gguf.hpp src/model_backend.hpp
 ROCM_OBJS := src/main_rocm.o src/dflash2/rocm/kernels.o src/dflash2/rocm/engine.o src/models/inkling/rocm/model.o src/models/inkling/rocm/kernels.o src/models/inkling/rocm/dspark.o src/models/qwen4/rocm/model.o src/models/qwen4/rocm/kernels.o src/models/muse_glimmer/rocm/model.o src/models/muse_glimmer/rocm/kernels.o src/models/muse_glimmer/rocm/dflash2.o src/models/nemochonk/rocm/model.o src/models/nemochonk/rocm/kernels.o src/models/nemochonk/rocm/dsa_kernels.o src/models/nemochonk/rocm/dflash2.o src/models/hy4_flash/rocm/kernels.o src/rocm/kernels_exl3.o src/rocm/kernels_fitq.o src/rocm/deepseek_v41_kernels.o src/rocm/deepseek_v41_rocm.o src/models/hy4_flash/rocm/attn_run.o src/models/hy4_flash/rocm/fitq2.o src/models/hy4_flash/rocm/model.o src/models/hy4_flash/rocm/loader.o
 
 all: $(TARGET)
@@ -145,7 +145,7 @@ src/main_rocm.o: src/main.cpp $(COMMON_HDRS) $(ROCM_HDRS)
 src/models/inkling/rocm/model.o: src/models/inkling/rocm/model.hip $(COMMON_HDRS) $(ROCM_HDRS)
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/inkling/rocm/model.hip -o src/models/inkling/rocm/model.o
 
-src/models/inkling/rocm/kernels.o: src/models/inkling/rocm/kernels.hip src/models/inkling/rocm/kernels.hpp src/sampling.hpp
+src/models/inkling/rocm/kernels.o: src/models/inkling/rocm/kernels.hip src/models/inkling/rocm/kernels.hpp src/rocm/kernel_primitives.hiph src/sampling.hpp
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/inkling/rocm/kernels.hip -o src/models/inkling/rocm/kernels.o
 
 src/models/inkling/rocm/dspark.o: src/models/inkling/rocm/dspark.hip $(COMMON_HDRS) $(ROCM_HDRS)
@@ -156,13 +156,13 @@ src/models/qwen4/rocm/kernels.o: src/models/qwen4/rocm/attn_decode_gfx1100.hiph
 src/models/qwen4/rocm/model.o: src/models/qwen4/rocm/model.hip $(COMMON_HDRS) $(ROCM_HDRS)
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/qwen4/rocm/model.hip -o src/models/qwen4/rocm/model.o
 
-src/models/qwen4/rocm/kernels.o: src/models/qwen4/rocm/kernels.hip src/models/qwen4/rocm/kernels.hpp src/models/qwen4/rocm/moe_wmma_gfx11.hiph src/models/qwen4/rocm/nvfp4_gfx11.hpp src/models/qwen4/rocm/kv_fp8_kernels.hiph src/models/qwen4/rocm/moe_prefill_gfx1100.hiph src/models/qwen4/rocm/delta_prefill_gfx1100.hiph src/models/qwen4/rocm/qsa_wmma_gfx1100.hiph
+src/models/qwen4/rocm/kernels.o: src/models/qwen4/rocm/kernels.hip src/models/qwen4/rocm/kernels.hpp src/rocm/kernel_primitives.hiph src/models/qwen4/rocm/moe_wmma_gfx11.hiph src/models/qwen4/rocm/nvfp4_gfx11.hpp src/models/qwen4/rocm/kv_fp8_kernels.hiph src/models/qwen4/rocm/moe_prefill_gfx1100.hiph src/models/qwen4/rocm/delta_prefill_gfx1100.hiph src/models/qwen4/rocm/qsa_wmma_gfx1100.hiph
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/qwen4/rocm/kernels.hip -o src/models/qwen4/rocm/kernels.o
 
 src/models/muse_glimmer/rocm/model.o: src/models/muse_glimmer/rocm/model.hip $(COMMON_HDRS) $(ROCM_HDRS)
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/muse_glimmer/rocm/model.hip -o src/models/muse_glimmer/rocm/model.o
 
-src/models/muse_glimmer/rocm/kernels.o: src/models/muse_glimmer/rocm/kernels.hip src/models/muse_glimmer/rocm/kernels.hpp src/models/muse_glimmer/config.hpp src/models/glm_loop/config.hpp src/models/glm_loop/reference.hpp src/models/hy4_flash/config.hpp src/models/hy4_flash/dfly_config.hpp src/models/hy4_flash/dfly_reference.hpp src/models/hy4_flash/reference.hpp
+src/models/muse_glimmer/rocm/kernels.o: src/models/muse_glimmer/rocm/kernels.hip src/models/muse_glimmer/rocm/kernels.hpp src/rocm/kernel_primitives.hiph src/models/muse_glimmer/config.hpp src/models/glm_loop/config.hpp src/models/glm_loop/reference.hpp src/models/hy4_flash/config.hpp src/models/hy4_flash/dfly_config.hpp src/models/hy4_flash/dfly_reference.hpp src/models/hy4_flash/reference.hpp
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/muse_glimmer/rocm/kernels.hip -o src/models/muse_glimmer/rocm/kernels.o
 
 src/dflash2/rocm/kernels.o: src/dflash2/rocm/kernels.hip src/dflash2/rocm/kernels.hpp src/sampling.hpp
@@ -177,10 +177,10 @@ src/models/muse_glimmer/rocm/dflash2.o: src/models/muse_glimmer/rocm/dflash2.hip
 src/models/nemochonk/rocm/model.o: src/models/nemochonk/rocm/model.hip $(COMMON_HDRS) $(ROCM_HDRS)
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/nemochonk/rocm/model.hip -o src/models/nemochonk/rocm/model.o
 
-src/models/nemochonk/rocm/kernels.o: src/models/nemochonk/rocm/kernels.hip src/models/nemochonk/rocm/kernels.hpp
+src/models/nemochonk/rocm/kernels.o: src/models/nemochonk/rocm/kernels.hip src/models/nemochonk/rocm/kernels.hpp src/rocm/kernel_primitives.hiph
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/nemochonk/rocm/kernels.hip -o src/models/nemochonk/rocm/kernels.o
 
-src/models/nemochonk/rocm/dsa_kernels.o: src/models/nemochonk/rocm/dsa_kernels.hip src/models/nemochonk/rocm/dsa_kernels.hpp
+src/models/nemochonk/rocm/dsa_kernels.o: src/models/nemochonk/rocm/dsa_kernels.hip src/models/nemochonk/rocm/dsa_kernels.hpp src/rocm/kernel_primitives.hiph
 	$(HIPCC) $(HIPFLAGS) -x hip -c src/models/nemochonk/rocm/dsa_kernels.hip -o src/models/nemochonk/rocm/dsa_kernels.o
 
 src/models/nemochonk/rocm/dflash2.o: src/models/nemochonk/rocm/dflash2.hip src/models/nemochonk/rocm/dflash2.hpp src/dflash2/rocm/engine.hpp src/dflash2/rocm/kernels.hpp src/dflash2/config.hpp src/models/nemochonk/rocm/kernels.hpp src/models/nemochonk/config.hpp src/safetensors.hpp src/sampling.hpp src/json.hpp
@@ -191,7 +191,7 @@ src/rocm/kernels_exl3.o: src/rocm/kernels_exl3.hip src/rocm/kernels_exl3.hpp src
 src/models/hy4_flash/rocm/model.o src/models/hy4_flash/rocm/loader.o: %.o: %.hip $(ROCM_HDRS) $(COMMON_HDRS) src/rocm/kernels_fitq.hpp
 	$(HIPCC) $(HIPFLAGS) -x hip -c $< -o $@
 
-src/models/hy4_flash/rocm/kernels.o src/models/hy4_flash/rocm/attn_run.o src/models/hy4_flash/rocm/fitq2.o: %.o: %.hip src/models/hy4_flash/rocm/kernels.hpp src/models/hy4_flash/rocm/wmma.hpp src/models/hy4_flash/rocm/fitq2_tiles.hpp src/rocm/kernels_fitq.hpp src/rocm/quant_skeleton.hpp
+src/models/hy4_flash/rocm/kernels.o src/models/hy4_flash/rocm/attn_run.o src/models/hy4_flash/rocm/fitq2.o: %.o: %.hip src/models/hy4_flash/rocm/kernels.hpp src/rocm/kernel_primitives.hiph src/models/hy4_flash/rocm/wmma.hpp src/models/hy4_flash/rocm/fitq2_tiles.hpp src/rocm/kernels_fitq.hpp src/rocm/quant_skeleton.hpp
 	$(HIPCC) $(HIPFLAGS) -x hip -c $< -o $@
 
 src/rocm/kernels_fitq.o: src/rocm/kernels_fitq.hip src/rocm/kernels_fitq.hpp src/rocm/quant_skeleton.hpp
@@ -277,7 +277,7 @@ SRCS := src/main.cpp $(DFLASH2_CUDA_SRCS) $(INKLING_CUDA_SRCS) $(QWEN4_CUDA_SRCS
 DEEPSEEK_CUDA_SRCS := src/cuda/kernels_gguf.cu src/cuda/kernels_exl3.cu src/cuda/kernels_fitq.cu src/cuda/deepseek_v41_cuda.cu
 SRCS += $(DEEPSEEK_CUDA_SRCS)
 
-CUDA_HDRS := src/dflash2/cuda/kernels.cuh src/dflash2/cuda/engine.cuh src/metal/metal_smallbox.hpp src/models/inkling/cuda/kernels.cuh src/models/inkling/cuda/quant_q3_q2.cuh src/sealkv.cuh src/cpu_moe.hpp src/tier_manager.hpp src/async_io.hpp src/certified_lm_head.hpp src/ngram_suffix_drafter.hpp src/predictive_tier_orchestrator.hpp src/models/inkling/cuda/dspark.hpp src/models/inkling/cuda/vision.hpp src/models/qwen4/cuda/model.hpp src/models/qwen4/cuda/kernels.cuh src/models/qwen4/cuda/kv_fp8_kernels.cuh src/models/qwen4/cuda/dflash2.hpp src/models/qwen4/cuda/tier_manager.hpp src/models/qwen4/qwen4_tier_pool.hpp src/models/ergo/hot_experts.hpp src/models/ergo/cuda/model.hpp src/models/ergo/cuda/kernels.cuh src/models/ergo/cuda/tier_pool.hpp src/models/ergo/cuda/cpu_expert.hpp src/models/ergo/cuda/dspark.hpp src/models/muse_glimmer/cuda/model.hpp src/models/muse_glimmer/cuda/kernels.cuh src/models/muse_glimmer/cuda/dflash2.hpp
+CUDA_HDRS := src/cuda/kernel_primitives.cuh src/dflash2/cuda/kernels.cuh src/dflash2/cuda/engine.cuh src/metal/metal_smallbox.hpp src/models/inkling/cuda/kernels.cuh src/models/inkling/cuda/quant_q3_q2.cuh src/sealkv.cuh src/cpu_moe.hpp src/tier_manager.hpp src/async_io.hpp src/certified_lm_head.hpp src/ngram_suffix_drafter.hpp src/predictive_tier_orchestrator.hpp src/models/inkling/cuda/dspark.hpp src/models/inkling/cuda/vision.hpp src/models/qwen4/cuda/model.hpp src/models/qwen4/cuda/kernels.cuh src/models/qwen4/cuda/kv_fp8_kernels.cuh src/models/qwen4/cuda/dflash2.hpp src/models/qwen4/cuda/tier_manager.hpp src/models/qwen4/qwen4_tier_pool.hpp src/models/ergo/hot_experts.hpp src/models/ergo/cuda/model.hpp src/models/ergo/cuda/kernels.cuh src/models/ergo/cuda/tier_pool.hpp src/models/ergo/cuda/cpu_expert.hpp src/models/ergo/cuda/dspark.hpp src/models/muse_glimmer/cuda/model.hpp src/models/muse_glimmer/cuda/kernels.cuh src/models/muse_glimmer/cuda/dflash2.hpp
 DEEPSEEK_CUDA_HDRS := src/cuda/kernels_gguf.cuh src/cuda/kernels_exl3.cuh src/cuda/kernels_fitq.cuh src/cuda/deepseek_v41_cuda.hpp src/cuda/deepseek_v41_vision.cuh src/cuda/ds_slot_state_io.cuh src/deepseek_config.hpp src/deepseek_profile.hpp src/deepseek_server.hpp src/ds_tp_comm.hpp src/engram.hpp src/gguf.hpp src/gguf_iq_tables.hpp src/model_backend.hpp
 NEMOCHONK_CUDA_HDRS := src/models/nemochonk/cuda/model.hpp src/models/nemochonk/cuda/kernels.cuh src/models/nemochonk/cuda/dsa_kernels.cuh src/models/nemochonk/cuda/dflash2.cuh
 GLM_LOOP_CUDA_HDRS := src/models/glm_loop/cuda/model.hpp
@@ -459,7 +459,7 @@ ifneq ($(findstring -mavx2,$(VULKAN_CXXFLAGS)),)
 VULKAN_CXXFLAGS += -Wa,-muse-unaligned-vector-move
 endif
 endif
-NOCUDA_HDRS := src/auth.hpp src/auto_optimize.hpp src/cold_moe_cache.hpp src/expert_pool.hpp src/cluster_discovery.hpp src/dashboard_html.hpp src/http_server_common.hpp src/hw_affinity.hpp src/json.hpp src/json_schema_grammar.hpp src/loop_guard.hpp src/mobile_memory_policy.hpp src/plugin_abi.h src/plugin_loader.hpp src/prefill_scout.hpp src/prefix_cache.hpp src/sampling.hpp src/ssd_prefix_cache.hpp src/storage_preflight.hpp src/telemetry.hpp src/memory_budget.hpp src/expert_eviction.hpp src/qwen4_expert_stream.hpp src/runtime_profile.hpp src/tokenizer.hpp src/unicode_tables.hpp src/deepseek_unicode_tables.hpp src/server.hpp src/vision_preprocess.hpp src/win32_compat.hpp src/gguf_loader.hpp src/gguf_arm64_tile.hpp src/gguf_sme2_stream.hpp src/simd_activation.hpp src/draft_cost_gate.hpp src/fitq_format.hpp src/fitq_loader.hpp src/models/qwen4/fitq_weights.hpp src/model_family.hpp src/generic_model.hpp src/ngram_drafter.hpp src/lifecycle.hpp src/version_stamp.hpp
+NOCUDA_HDRS := src/auth.hpp src/auto_optimize.hpp src/cold_moe_cache.hpp src/expert_pool.hpp src/cluster_discovery.hpp src/dashboard_html.hpp src/http_server_common.hpp src/hw_affinity.hpp src/json.hpp src/json_schema_grammar.hpp src/loop_guard.hpp src/mobile_memory_policy.hpp src/plugin_abi.h src/plugin_loader.hpp src/prefill_scout.hpp src/prefix_cache.hpp src/sampling.hpp src/ssd_prefix_cache.hpp src/storage_preflight.hpp src/telemetry.hpp src/memory_budget.hpp src/expert_eviction.hpp src/qwen4_expert_stream.hpp src/runtime_profile.hpp src/tokenizer.hpp src/unicode_tables.hpp src/deepseek_unicode_tables.hpp src/server.hpp src/vision_preprocess.hpp src/win32_compat.hpp src/gguf_loader.hpp src/gguf_arm64_tile.hpp src/gguf_sme2_stream.hpp src/simd_activation.hpp src/draft_cost_gate.hpp src/fitq_format.hpp src/fitq_loader.hpp src/models/qwen4/fitq_weights.hpp src/model_family.hpp src/generic_model.hpp src/ngram_drafter.hpp src/lifecycle.hpp src/version_stamp.hpp src/chat_template_registry.hpp src/model_config_loader.hpp src/speculative_driver.hpp src/model_backend.hpp src/server_runner.hpp src/reap_profile.hpp
 NOCUDA_LDLIBS := $(if $(filter 1,$(NOCUDA_IS_WIN)),-lws2_32,$(if $(filter Darwin,$(UNAME_S)),,-ldl))
 # make NO_CUDA=1 VULKAN=1: same binary + `--vulkan` GGUF projection offload (pure C++20 SPIR-V, links only
 # the Vulkan loader; still no CUDA / cuBLAS). Without VULKAN=1 the build has zero Vulkan dependency.
@@ -518,7 +518,7 @@ ANDROID_CXX := $(ANDROID_TOOLCHAIN_BIN)/$(ANDROID_TRIPLE)$(ANDROID_API)-clang++
 ANDROID_JNI_TARGET := libwarpgrid_android.so
 ANDROID_CXXFLAGS := -O3 -std=c++20 -Isrc -pthread -Wall -Wno-unused-function -DWARPGRID_NO_CUDA -DWARPGRID_ANDROID $(ANDROID_SIMD_FLAGS)
 ANDROID_LDFLAGS := -static-libstdc++ -llog -ldl -s
-ANDROID_HDRS := src/auth.hpp src/auto_optimize.hpp src/expert_pool.hpp src/dashboard_html.hpp src/http_server_common.hpp src/hw_affinity.hpp src/json.hpp src/json_schema_grammar.hpp src/loop_guard.hpp src/mobile_memory_policy.hpp src/plugin_abi.h src/plugin_loader.hpp src/android/litert_npu_plugin.hpp src/prefill_scout.hpp src/prefix_cache.hpp src/sampling.hpp src/ssd_prefix_cache.hpp src/storage_preflight.hpp src/telemetry.hpp src/runtime_profile.hpp src/tokenizer.hpp src/unicode_tables.hpp src/server.hpp src/vision_preprocess.hpp src/gguf_loader.hpp src/gguf_arm64_tile.hpp src/gguf_sme2_stream.hpp src/simd_activation.hpp src/draft_cost_gate.hpp src/model_family.hpp src/generic_model.hpp src/ngram_drafter.hpp src/lifecycle.hpp src/version_stamp.hpp
+ANDROID_HDRS := src/auth.hpp src/auto_optimize.hpp src/expert_pool.hpp src/dashboard_html.hpp src/http_server_common.hpp src/hw_affinity.hpp src/json.hpp src/json_schema_grammar.hpp src/loop_guard.hpp src/mobile_memory_policy.hpp src/plugin_abi.h src/plugin_loader.hpp src/android/litert_npu_plugin.hpp src/prefill_scout.hpp src/prefix_cache.hpp src/sampling.hpp src/ssd_prefix_cache.hpp src/storage_preflight.hpp src/telemetry.hpp src/runtime_profile.hpp src/tokenizer.hpp src/unicode_tables.hpp src/server.hpp src/vision_preprocess.hpp src/gguf_loader.hpp src/gguf_arm64_tile.hpp src/gguf_sme2_stream.hpp src/simd_activation.hpp src/draft_cost_gate.hpp src/model_family.hpp src/generic_model.hpp src/ngram_drafter.hpp src/lifecycle.hpp src/version_stamp.hpp src/chat_template_registry.hpp src/model_config_loader.hpp src/speculative_driver.hpp src/model_backend.hpp src/server_runner.hpp src/reap_profile.hpp
 
 ifeq ($(VULKAN),1)
 ANDROID_CXXFLAGS += -DWARPGRID_VULKAN -DWARPGRID_DLOPEN_VULKAN
@@ -547,7 +547,7 @@ clean-android:
 .PHONY: android-all clean-android
 endif
 
-tests/test_host tests/test_host_asan tests/test_host_cov test-nocuda: tests/test_hy4_flash_rocm_load.inc src/models/hy4_flash/rocm/load_checks.hpp
+tests/test_host tests/test_host_asan tests/test_host_cov test-nocuda: tests/test_hy4_flash_rocm_load.inc src/models/hy4_flash/rocm/load_checks.hpp tests/test_chat_template_registry.inc tests/test_model_config_loader.inc tests/test_speculative_driver.inc tests/test_main_dispatch.inc src/models/inkling/metal/model.hpp src/models/qwen4/metal/model.hpp src/models/nemochonk/metal/model.hpp src/models/muse_glimmer/metal/model.hpp src/models/hy4_flash/metal/model.hpp
 
 test-host: tests/test_host
 	./tests/test_host

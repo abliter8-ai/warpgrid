@@ -1319,7 +1319,10 @@ struct MuseGlimmerModel::Impl {
     }
 };
 
-MuseGlimmerModel::MuseGlimmerModel() : impl_(std::make_unique<Impl>()) {}
+MuseGlimmerModel::MuseGlimmerModel() : impl_(std::make_unique<Impl>()) {
+    max_slots = 4;
+    max_batch_tokens = 512;
+}
 MuseGlimmerModel::~MuseGlimmerModel() = default;
 
 void MuseGlimmerModel::load(const std::string& model_dir, int max_seq, int max_chunk, int n_slots) {
@@ -4387,7 +4390,7 @@ void MuseGlimmerModel::reset_profile() {
     impl_->prof = Impl::StageProfile{};
 }
 
-void MuseGlimmerModel::print_profile() {
+void MuseGlimmerModel::print_profile() const {
     const auto& prof = impl_->prof;
     if (prof.steps <= 0) return;
     const double n = (double)prof.steps;
@@ -4405,6 +4408,31 @@ void MuseGlimmerModel::print_profile() {
            prof.mlp_gu_ms / n, 100.0 * prof.mlp_gu_ms / std::max(tot, 1e-9),
            prof.mlp_dn_ms / n, 100.0 * prof.mlp_dn_ms / std::max(tot, 1e-9),
            prof.lm_head_ms / n, 100.0 * prof.lm_head_ms / std::max(tot, 1e-9));
+}
+
+void MuseGlimmerModel::draft_tokens(int32_t anchor_tok, int anchor_pos, int num_draft, int32_t* h_out_drafts, int slot_id) {
+    draft_tokens(anchor_tok, anchor_pos, num_draft, h_out_drafts, slot_id, nullptr, nullptr);
+}
+
+void MuseGlimmerModel::draft_tokens_batch(
+    const int32_t* h_anchors, const int32_t* h_pos, const int32_t* h_slots,
+    int B_seq, int num_draft, int32_t* h_out_drafts) {
+    draft_tokens_batch(h_anchors, h_pos, h_slots, B_seq, num_draft, h_out_drafts, nullptr, nullptr);
+}
+
+void MuseGlimmerModel::forward_verify_greedy(const int32_t* h_tokens, int L, int start_pos, int32_t* h_out_tokens) {
+    forward_verify_greedy(h_tokens, L, start_pos, h_out_tokens, 0);
+}
+
+SpecVerifyResult MuseGlimmerModel::forward_verify_sampled(
+    const int32_t* h_tokens, int L, int start_pos,
+    float temp, float top_p, std::mt19937& rng,
+    const std::vector<std::vector<std::pair<double, int32_t>>>* draft_dists,
+    int slot_id, int top_k) {
+    return forward_verify_sampled(
+        h_tokens, L, start_pos, temp, top_p, rng,
+        static_cast<const ThinkingBudgetTracker*>(nullptr),
+        top_k, draft_dists, 0.0f, nullptr, slot_id);
 }
 
 }

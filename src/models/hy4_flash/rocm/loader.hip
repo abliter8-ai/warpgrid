@@ -7,10 +7,13 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <unordered_set>
 
 namespace ink {
@@ -272,6 +275,12 @@ void Hy4FlashModel::load_layer(const fitq2::Fitq2ModelArchive& ar, int l) {
         m.dn_signs = upload(packed.dn_in_signs.data(), packed.dn_in_signs.size());
         m.gu_rot_in = packed.gu_rot_in;
         m.dn_rot_in = packed.dn_rot_in;
+        m.gu_uniform_code = packed.descs.empty() ? 0u : packed.descs[0].gu_code_id;
+        m.dn_uniform_code = packed.descs.empty() ? 0u : packed.descs[0].dn_code_id;
+        for (const auto& d : packed.descs) {
+            if (d.gu_code_id != m.gu_uniform_code) m.gu_uniform_code = 0u;
+            if (d.dn_code_id != m.dn_uniform_code) m.dn_uniform_code = 0u;
+        }
         std::vector<std::string> names;
         for (int e = 0; e < cfg.n_routed_experts; ++e) names.push_back(hy4_fitq2::expert_gate_up_name(l, e));
         evict_shards(ar, names);
@@ -329,19 +338,95 @@ void Hy4FlashModel::load_engram_table(const fitq2::Fitq2ModelArchive& ar, int l)
     g.rows = table.rows;
     const size_t bytes = static_cast<size_t>(table.rows) * table.row_bytes;
     const size_t scale_bytes = static_cast<size_t>(table.rows) * sizeof(uint16_t);
+    const size_t prev_gtt = gtt_allocs_.size();
     g.table = static_cast<uint8_t*>(table_alloc(bytes));
+    const bool table_in_gtt = gtt_allocs_.size() > prev_gtt;
+    const size_t prev_gtt_s = gtt_allocs_.size();
     g.table_scale = static_cast<uint16_t*>(table_alloc(scale_bytes));
-    std::vector<uint8_t> piece(kTablePiece);
-    const auto stream_in = [&](const std::string& name, uint8_t* dst, size_t total) {
-        for (size_t at = 0u; at < total; at += piece.size()) {
-            const size_t n = std::min(piece.size(), total - at);
-            ar.read_part(name, "data", piece.data(), n, at);
-            hy4_hip_check(hipMemcpy(dst + at, piece.data(), n, hipMemcpyHostToDevice), "engram_table");
-            evict_shards(ar, {name});
+    const bool scale_in_gtt = gtt_allocs_.size() > prev_gtt_s;
+
+    const auto parallel_read = [&](const std::string& name, uint8_t* dst, size_t n, size_t offset) {
+        const size_t n_threads = n >= (size_t{4} << 20) ? 8u : 1u;
+        if (n_threads == 1u) {
+            ar.read_part(name, "data", dst, n, offset);
+            return;
+        }
+        std::vector<std::thread> workers;
+        workers.reserve(n_threads);
+        std::mutex err_mu;
+        std::exception_ptr err;
+        for (size_t t = 0u; t < n_threads; ++t) {
+            const size_t b = (n * t) / n_threads;
+            const size_t e = (n * (t + 1u)) / n_threads;
+            if (b >= e) continue;
+            workers.emplace_back([&, b, e]() {
+                try {
+                    ar.read_part(name, "data", dst + b, e - b, offset + b);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lk(err_mu);
+                    if (!err) err = std::current_exception();
+                }
+            });
+        }
+        for (auto& w : workers) w.join();
+        if (err) std::rethrow_exception(err);
+    };
+
+    constexpr size_t kStageBytes = size_t{64} << 20;
+    uint8_t* stage[2] = {nullptr, nullptr};
+    hipEvent_t done[2] = {nullptr, nullptr};
+    const auto cleanup = [&]() {
+        for (int i = 0; i < 2; ++i) {
+            if (done[i] != nullptr) (void)hipEventDestroy(done[i]);
+            if (stage[i] != nullptr) (void)hipHostFree(stage[i]);
         }
     };
-    stream_in(table.qweight, g.table, bytes);
-    stream_in(table.scales, reinterpret_cast<uint8_t*>(g.table_scale), scale_bytes);
+    const auto stream_in = [&](const std::string& name, uint8_t* dst, size_t total, bool in_gtt) {
+        if (in_gtt) {
+            constexpr size_t kChunk = size_t{256} << 20;
+            for (size_t at = 0u; at < total; at += kChunk) {
+                const size_t n = std::min(kChunk, total - at);
+                parallel_read(name, dst + at, n, at);
+            }
+            evict_shards(ar, {name});
+            return;
+        }
+        if (stage[0] == nullptr) {
+            for (int i = 0; i < 2; ++i) {
+                hy4_hip_check(hipHostMalloc(reinterpret_cast<void**>(&stage[i]), kStageBytes, hipHostMallocDefault), "engram stage");
+                hy4_hip_check(hipEventCreateWithFlags(&done[i], hipEventDisableTiming), "engram event");
+            }
+        }
+        bool inflight[2] = {false, false};
+        int cur = 0;
+        size_t since_evict = 0u;
+        for (size_t at = 0u; at < total; at += kStageBytes, cur ^= 1) {
+            const size_t n = std::min(kStageBytes, total - at);
+            if (inflight[cur]) {
+                hy4_hip_check(hipEventSynchronize(done[cur]), "engram stage sync");
+                inflight[cur] = false;
+            }
+            parallel_read(name, stage[cur], n, at);
+            hy4_hip_check(hipMemcpyAsync(dst + at, stage[cur], n, hipMemcpyHostToDevice, stream_), "engram_table async");
+            hy4_hip_check(hipEventRecord(done[cur], stream_), "engram event record");
+            inflight[cur] = true;
+            since_evict += n;
+            if (since_evict >= (size_t{1} << 30)) {
+                evict_shards(ar, {name});
+                since_evict = 0u;
+            }
+        }
+        hy4_hip_check(hipStreamSynchronize(stream_), "engram_table finish");
+        evict_shards(ar, {name});
+    };
+    try {
+        stream_in(table.qweight, g.table, bytes, table_in_gtt);
+        stream_in(table.scales, reinterpret_cast<uint8_t*>(g.table_scale), scale_bytes, scale_in_gtt);
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+    cleanup();
     g.present = true;
 }
 
@@ -643,6 +728,16 @@ void Hy4FlashModel::load(const std::string& model_path, int max_seq, int max_chu
     hy4_rocm::check_text_geometry(cfg);
     max_seq_len = max_seq;
     max_slots = std::max(1, n_slots);
+    if (max_chunk_in <= 0) {
+        size_t free_bytes = 0u, total_bytes = 0u;
+        if (hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
+            if (free_bytes >= 108u * kGiB) max_chunk_in = 4096;
+            else if (free_bytes >= 98u * kGiB) max_chunk_in = 2048;
+            else max_chunk_in = 1024;
+        } else {
+            max_chunk_in = 1024;
+        }
+    }
     max_chunk = std::max(kHy4RocmPackedRows, max_chunk_in);
     max_batch_tokens = max_chunk;
     num_kv_blocks = max_slots * ((max_seq_len + kKvBlockSize - 1) / kKvBlockSize);
@@ -678,16 +773,24 @@ void Hy4FlashModel::load(const std::string& model_path, int max_seq, int max_chu
         load_f32(ar, "model.hc_head.hc_head_base")};
     final_norm_ = load_bf16(ar, "model.norm.weight");
     lm_head_ = load_linear(ar, "lm_head.weight");
+    const auto t_layers = std::chrono::steady_clock::now();
     layers_.resize(static_cast<size_t>(cfg.num_hidden_layers));
     for (int l = 0; l < cfg.num_hidden_layers; ++l) {
         load_layer(ar, l);
         if ((l + 1) % 7 == 0) fprintf(stderr, "[hy4_flash] loaded layer %d/%d\n", l + 1, cfg.num_hidden_layers);
     }
+    const auto t_dfly = std::chrono::steady_clock::now();
     if (draft_k > 0) load_dfly(ar);
+    const auto t_vis = std::chrono::steady_clock::now();
     if (vision.cfg.layers > 0) load_vision(ar);
+    const auto t_eng = std::chrono::steady_clock::now();
     for (int l = 0; l < cfg.num_hidden_layers; ++l) {
         if (cfg.engram_index_for_layer(l) >= 0) load_engram_table(ar, l);
     }
+    const auto t_end = std::chrono::steady_clock::now();
+    const auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
+    fprintf(stderr, "[hy4_flash] load phases: init=%.1fs layers=%.1fs dfly=%.1fs vision=%.1fs engram=%.1fs\n",
+            sec(t0, t_layers), sec(t_layers, t_dfly), sec(t_dfly, t_vis), sec(t_vis, t_eng), sec(t_eng, t_end));
     size_t free_bytes = 0u;
     size_t total = 0u;
     hy4_hip_check(hipMemGetInfo(&free_bytes, &total), "hipMemGetInfo");

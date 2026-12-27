@@ -229,7 +229,7 @@ void launch_hy4_fitq2_latent_moe_bf16(
     float* x_rot, __hip_bfloat16* act, float* act_rot, __hip_bfloat16* routed, __hip_bfloat16* out,
     uint32_t T, uint32_t K_top, uint32_t D, uint32_t inter, uint32_t gu_rot_in, uint32_t dn_rot_in,
     float swiglu_limit, hipStream_t stream, Hy4StageHook stage = {}, const uint32_t* out_isigns = nullptr,
-    float* out_rot = nullptr, uint32_t out_rot_in = 1u);
+    float* out_rot = nullptr, uint32_t out_rot_in = 1u, uint32_t gu_uniform_code = 0u, uint32_t dn_uniform_code = 0u);
 
 /**
  * Fuses each target hidden state `target_hidden[B, H]` into slot 0 of `blocks[B, Q, H]`, and into slots 1 and 2 in

@@ -106,6 +106,8 @@ struct Hy4RocmMoe {
     uint32_t* dn_signs = nullptr;
     uint32_t gu_rot_in = 1u;
     uint32_t dn_rot_in = 1u;
+    uint32_t gu_uniform_code = 0u;
+    uint32_t dn_uniform_code = 0u;
 };
 
 /** Hash table, projections and hash parameters of one Engram layer. `proj` stacks the per-stream keys, then the value. */

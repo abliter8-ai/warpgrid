@@ -394,7 +394,7 @@ void Hy4FlashModel::attention_block(int l, Hy4Rows rows, int max_end) {
 void Hy4FlashModel::mlp_block(const Hy4RocmMlp& mlp, int T, Bf16* out, bool add_to_out) {
     linear_norm(mlp.gate, T, s_.mlp_gate);
     linear_norm(mlp.up, T, s_.mlp_up);
-    if (T <= kHy4RocmPackedRows && mlp.gate.rows <= 9216) {
+    if (T <= kHy4RocmPackedRows) {
         launch_hy4_fitq2_swiglu_down(
             s_.mlp_gate, s_.mlp_up, mlp.down.streams, mlp.down.srow, mlp.down.signs, s_.rot, out, static_cast<uint32_t>(T),
             static_cast<uint32_t>(mlp.down.rows), static_cast<uint32_t>(mlp.down.cols), mlp.down.code_id, mlp.down.unit,
@@ -427,7 +427,7 @@ void Hy4FlashModel::moe_block(const Hy4RocmMoe& m, const Hy4RocmMlp& shared, int
             s_.latent, s_.moe_ids, s_.moe_weights, m.descs, m.gu_streams, m.gu_srow, m.gu_signs, m.dn_streams, m.dn_srow, m.dn_signs,
             s_.rot, s_.expert_act, s_.act_rot, s_.expert_out, s_.mlp_act, static_cast<uint32_t>(T), static_cast<uint32_t>(K),
             static_cast<uint32_t>(D), static_cast<uint32_t>(cfg.moe_intermediate_size), m.gu_rot_in, m.dn_rot_in, cfg.swiglu_limit,
-            stream_, stage_hook(), m.latent_up.signs, s_.rot, m.latent_up.rot_in);
+            stream_, stage_hook(), m.latent_up.signs, s_.rot, m.latent_up.rot_in, m.gu_uniform_code, m.dn_uniform_code);
         launch_hy4_fitq2_linear(
             s_.mlp_act, m.latent_up.streams, m.latent_up.srow, m.latent_up.signs, s_.rot, s_.sub_out, nullptr,
             static_cast<uint32_t>(T), static_cast<uint32_t>(m.latent_up.rows), static_cast<uint32_t>(m.latent_up.cols),
@@ -449,7 +449,7 @@ void Hy4FlashModel::moe_block(const Hy4RocmMoe& m, const Hy4RocmMlp& shared, int
         s_.latent, s_.moe_ids, s_.moe_weights, m.descs, m.gu_streams, m.gu_srow, m.gu_signs, m.dn_streams, m.dn_srow, m.dn_signs,
         s_.rot, s_.expert_act, s_.act_rot, s_.expert_out, s_.mlp_act, static_cast<uint32_t>(T), static_cast<uint32_t>(K),
         static_cast<uint32_t>(D), static_cast<uint32_t>(cfg.moe_intermediate_size), m.gu_rot_in, m.dn_rot_in, cfg.swiglu_limit,
-        stream_, stage_hook());
+        stream_, stage_hook(), nullptr, nullptr, 1u, m.gu_uniform_code, m.dn_uniform_code);
     linear(m.latent_up, s_.mlp_act, T, s_.sub_out);
     mark("moe_latent");
     mlp_block(shared, T, s_.sub_out, true);

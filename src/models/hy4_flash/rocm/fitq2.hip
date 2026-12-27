@@ -131,7 +131,8 @@ __global__ __launch_bounds__(kShared ? kParts * 32 : 32) void fitq2_rows_kernel(
     for (uint32_t b = 0u; b < kBlocks; ++b) {
         row_at[b] = (min(m0 + 16u * b + row, a.M - 1u) - blockIdx.y * (blockDim.x >> 5u) * 16u * kBlocks) * a.ldx * 2u;
     }
-    F32x8 sum[kBlocks][kColumns] = {};
+    constexpr bool kAccumSum = !kShared && (kParts > 1u);
+    F32x8 sum[kAccumSum ? kBlocks : 1u][kAccumSum ? kColumns : 1u] = {};
     F32x8 acc[kBlocks][kColumns] = {};
     for (uint32_t tk = k0; tk < k1; ++tk) {
         Fp16x16 xs[kBlocks];
@@ -144,13 +145,15 @@ __global__ __launch_bounds__(kShared ? kParts * 32 : 32) void fitq2_rows_kernel(
 #pragma unroll
             for (uint32_t j = 0u; j < kColumns; ++j) acc[b][j] = wmma16(xs[b], w[j], acc[b][j]);
         }
-        if (!kShared && kParts > 1u && (tk + 1u) % range == 0u) {
+        if constexpr (kAccumSum) {
+            if ((tk + 1u) % range == 0u) {
 #pragma unroll
-            for (uint32_t b = 0u; b < kBlocks; ++b) {
+                for (uint32_t b = 0u; b < kBlocks; ++b) {
 #pragma unroll
-                for (uint32_t j = 0u; j < kColumns; ++j) {
-                    sum[b][j] += acc[b][j];
-                    acc[b][j] = F32x8{};
+                    for (uint32_t j = 0u; j < kColumns; ++j) {
+                        sum[b][j] += acc[b][j];
+                        acc[b][j] = F32x8{};
+                    }
                 }
             }
         }
@@ -170,18 +173,19 @@ __global__ __launch_bounds__(kShared ? kParts * 32 : 32) void fitq2_rows_kernel(
         for (uint32_t j = 0u; j < kColumns; ++j) {
 #pragma unroll
             for (uint32_t b = 0u; b < kBlocks; ++b) {
+                acc[b][j] = F32x8{};
 #pragma unroll
                 for (uint32_t e = 0u; e < 8u; ++e) {
 #pragma unroll
-                    for (uint32_t s = 0u; s < kParts; ++s) sum[b][j][e] += part[s][j][16u * b + 2u * e + half][row];
+                    for (uint32_t s = 0u; s < kParts; ++s) acc[b][j][e] += part[s][j][16u * b + 2u * e + half][row];
                 }
             }
         }
-    } else {
+    } else if constexpr (kAccumSum) {
 #pragma unroll
         for (uint32_t b = 0u; b < kBlocks; ++b) {
 #pragma unroll
-            for (uint32_t j = 0u; j < kColumns; ++j) sum[b][j] += acc[b][j];
+            for (uint32_t j = 0u; j < kColumns; ++j) acc[b][j] += sum[b][j];
         }
     }
 #pragma unroll
@@ -195,7 +199,7 @@ __global__ __launch_bounds__(kShared ? kParts * 32 : 32) void fitq2_rows_kernel(
                 const uint32_t m = m0 + 16u * b + 2u * e + half;
                 if (m >= a.M) continue;
                 const size_t at = static_cast<size_t>(m) * a.ldy + n;
-                const float v = sum[b][j][e] * (scale * a.x_scale[m]);
+                const float v = acc[b][j][e] * (scale * a.x_scale[m]);
                 if (a.y_bf16 != nullptr) {
                     if (a.add_to_y) {
                         const float cur = __bfloat162float(a.y_bf16[at]);
@@ -245,7 +249,8 @@ __global__ __launch_bounds__(kWaves * 32) void fitq2_shared_rows_kernel(const Ro
     for (uint32_t b = 0u; b < kBlocks; ++b) {
         row_at[b] = (min(m0 + 16u * b + row, a.M - 1u) - blockIdx.y * (blockDim.x >> 5u) * 16u * kBlocks) * a.ldx * 2u;
     }
-    F32x8 sum[kBlocks][kColumns] = {};
+    constexpr bool kAccumSum = kParts > 1u;
+    F32x8 sum[kAccumSum ? kBlocks : 1u][kAccumSum ? kColumns : 1u] = {};
     F32x8 acc[kBlocks][kColumns] = {};
     decode(0u);
     for (uint32_t phase = 0u; phase < phases; ++phase) {
@@ -269,13 +274,15 @@ __global__ __launch_bounds__(kWaves * 32) void fitq2_shared_rows_kernel(const Ro
 #pragma unroll
                 for (uint32_t j = 0u; j < kColumns; ++j) acc[b][j] = wmma16(xs[b], w[j], acc[b][j]);
             }
-            if (kParts > 1u && (tk + 1u) % range == 0u) {
+            if constexpr (kAccumSum) {
+                if ((tk + 1u) % range == 0u) {
 #pragma unroll
-                for (uint32_t b = 0u; b < kBlocks; ++b) {
+                    for (uint32_t b = 0u; b < kBlocks; ++b) {
 #pragma unroll
-                    for (uint32_t j = 0u; j < kColumns; ++j) {
-                        sum[b][j] += acc[b][j];
-                        acc[b][j] = F32x8{};
+                        for (uint32_t j = 0u; j < kColumns; ++j) {
+                            sum[b][j] += acc[b][j];
+                            acc[b][j] = F32x8{};
+                        }
                     }
                 }
             }
@@ -288,13 +295,13 @@ __global__ __launch_bounds__(kWaves * 32) void fitq2_shared_rows_kernel(const Ro
         const float scale = a.unit * __half2float(*reinterpret_cast<const __half*>(a.srow + n));
 #pragma unroll
         for (uint32_t b = 0u; b < kBlocks; ++b) {
-            sum[b][j] += acc[b][j];
+            if constexpr (kAccumSum) acc[b][j] += sum[b][j];
 #pragma unroll
             for (uint32_t e = 0u; e < 8u; ++e) {
                 const uint32_t m = m0 + 16u * b + 2u * e + half;
                 if (m >= a.M) continue;
                 const size_t at = static_cast<size_t>(m) * a.ldy + n;
-                const float v = sum[b][j][e] * (scale * a.x_scale[m]);
+                const float v = acc[b][j][e] * (scale * a.x_scale[m]);
                 if (a.y_bf16 != nullptr) {
                     if (a.add_to_y) {
                         const float cur = __bfloat162float(a.y_bf16[at]);
@@ -363,7 +370,7 @@ void launch_fp16_rows(
     if (groups == 1u) {
         hipLaunchKernelGGL(
             rotate_rows_fp16_kernel<false>, dim3(1u, T), 256, 0, stream, x, signs, y.rows, y.scale, K, ldx, y.ld, rotate);
-    } else if (T <= 32u && K <= 16384u) {
+    } else if ((T <= 32u || K >= 8192u) && K <= 16384u) {
         hipLaunchKernelGGL(
             rotate_rows_fp16_fused_kernel, dim3(T), 256, 0, stream, x, signs, y.rows, y.scale, K, ldx, y.ld, rotate);
     } else {
@@ -392,7 +399,7 @@ void launch_parts(const RowsArgs& a, hipStream_t stream) {
         hipLaunchKernelGGL(
             (fitq2_rows_kernel<Decoder, 2u, 1u, kParts, false>), dim3(a.N >> 4u, (a.M + 31u) >> 5u), 32, 0, stream, a);
     } else if (a.M > 16u) {
-        if constexpr (kParts <= 4u) {
+        if constexpr (kParts < 8u) {
             if ((a.N & 31u) == 0u) {
                 hipLaunchKernelGGL((fitq2_rows_kernel<Decoder, 2u, 2u, kParts, kSplit>), dim3(a.N >> 5u), kParts * 32u, 0, stream, a);
                 return;
@@ -467,6 +474,80 @@ constexpr uint32_t kExpertChannels = 2048u;
  * Rotates one row of activations for the down projection of its expert and stores it as FP16 values times a gain in the channel order
  * of `packed_channel`; `scale` undoes the gain. Rows are in the order of `a.slots`. One group covers the whole row.
  */
+/**
+ * Zero-LDS 1-wave-per-row rotation for expert intermediate widths `<= 1024` (`inter` multiple of 128).
+ * Four independent waves per block each keep their whole row in registers so `act` is read once with no barriers.
+ */
+template <uint32_t kMaxBlocks>
+__global__ __launch_bounds__(128) void expert_rotate_wave_kernel(
+    const ExpertArgs a, const Bf16* act, const int32_t* ids, const ink::Qwen4FitqExpertDesc* descs, const uint32_t* signs, _Float16* y,
+    float* scale, uint32_t inter, uint32_t ldy, bool rotate) {
+    if (*a.tiles == 0u) return;
+    const uint32_t last = *a.tiles - 1u;
+    const uint32_t total = a.tile_first[last] + a.tile_count[last];
+    const uint32_t wave = threadIdx.x >> 5u;
+    const uint32_t lane = threadIdx.x & 31u;
+    const uint32_t at = blockIdx.x * 4u + wave;
+    if (at >= total) return;
+    const uint32_t slot = static_cast<uint32_t>(a.slots[at]);
+    const int32_t expert = ids[slot];
+    const uint32_t* sign = (expert >= 0 && rotate && signs != nullptr) ? (signs + descs[expert].dn_isigns_off) : nullptr;
+    const uint32_t n_blocks = (inter + 127u) >> 7u;
+    float vals[kMaxBlocks][4];
+    uint32_t top = 0u;
+    const Bf16* src = act + static_cast<size_t>(at) * inter;
+#pragma unroll
+    for (uint32_t b = 0u; b < kMaxBlocks; ++b) {
+        if (b >= n_blocks) break;
+        const uint32_t k = b * 128u + lane * 4u;
+        float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f, v3 = 0.0f;
+        if (expert >= 0 && k < inter) {
+            const uint2 raw = *reinterpret_cast<const uint2*>(src + k);
+            v0 = __uint_as_float(raw.x << 16);
+            v1 = __uint_as_float(raw.x & 0xFFFF0000u);
+            v2 = __uint_as_float(raw.y << 16);
+            v3 = __uint_as_float(raw.y & 0xFFFF0000u);
+            if (sign != nullptr) {
+                const uint32_t sw = sign[k >> 5u];
+                const uint32_t sh = k & 31u;
+                if ((sw >> sh) & 1u) v0 = -v0;
+                if ((sw >> (sh + 1u)) & 1u) v1 = -v1;
+                if ((sw >> (sh + 2u)) & 1u) v2 = -v2;
+                if ((sw >> (sh + 3u)) & 1u) v3 = -v3;
+            }
+        }
+        vals[b][0] = v0;
+        vals[b][1] = v1;
+        vals[b][2] = v2;
+        vals[b][3] = v3;
+        top = max(top, max(max(__float_as_uint(v0) & 0x7FFFFFFFu, __float_as_uint(v1) & 0x7FFFFFFFu),
+                           max(__float_as_uint(v2) & 0x7FFFFFFFu, __float_as_uint(v3) & 0x7FFFFFFFu)));
+    }
+#pragma unroll
+    for (int d = 16; d > 0; d >>= 1) top = max(top, __shfl_xor(top, d, 32));
+    const int up = gain_exponent(top >> 23u);
+    if (lane == 0u) scale[at] = power_of_two(-up);
+    const float norm = rotate ? power_of_two(up) * rocm_quant::kInvSqrt128 : power_of_two(up);
+    _Float16* dst = y + static_cast<size_t>(at) * ldy;
+#pragma unroll
+    for (uint32_t b = 0u; b < kMaxBlocks; ++b) {
+        if (b >= n_blocks) break;
+        const uint32_t k = b * 128u + lane * 4u;
+        float v0 = vals[b][0], v1 = vals[b][1], v2 = vals[b][2], v3 = vals[b][3];
+        if (rotate) rocm_quant::fwht_wave32_4x(v0, v1, v2, v3);
+        if (k < inter) {
+            struct Four {
+                _Float16 v[4];
+            } out;
+            out.v[packed_channel(0u)] = static_cast<_Float16>(v0 * norm);
+            out.v[packed_channel(1u)] = static_cast<_Float16>(v1 * norm);
+            out.v[packed_channel(2u)] = static_cast<_Float16>(v2 * norm);
+            out.v[packed_channel(3u)] = static_cast<_Float16>(v3 * norm);
+            *reinterpret_cast<uint2*>(dst + k) = __builtin_bit_cast(uint2, out);
+        }
+    }
+}
+
 __global__ __launch_bounds__(kExpertChannels / 4u) void expert_rotate_kernel(
     const ExpertArgs a, const Bf16* act, const int32_t* ids, const ink::Qwen4FitqExpertDesc* descs, const uint32_t* signs, _Float16* y,
     float* scale, uint32_t inter, uint32_t ldy, bool rotate) {
@@ -544,6 +625,48 @@ __global__ __launch_bounds__(256) void expert_sum_rotate_fp16_kernel(
     __shared__ uint32_t s_max[8];
     const uint32_t t = blockIdx.x;
     uint32_t top = 0u;
+    if (D <= kRotateChannels) {
+        const uint32_t d = threadIdx.x * 4u;
+        float sum[4] = {};
+        if (d < D) {
+            for (uint32_t slot = t * K_top; slot < (t + 1u) * K_top; ++slot) {
+                if (ids[slot] < 0) continue;
+                const uint2 v = *reinterpret_cast<const uint2*>(y + static_cast<size_t>(slot) * D + d);
+                const float w = weights[slot];
+                sum[0] = fmaf(w, __uint_as_float(v.x << 16), sum[0]);
+                sum[1] = fmaf(w, __uint_as_float(v.x & 0xFFFF0000u), sum[1]);
+                sum[2] = fmaf(w, __uint_as_float(v.y << 16), sum[2]);
+                sum[3] = fmaf(w, __uint_as_float(v.y & 0xFFFF0000u), sum[3]);
+            }
+#pragma unroll
+            for (uint32_t j = 0u; j < 4u; ++j) top = max(top, bf16_bits(sum[j]) & 0x7FFFu);
+        }
+#pragma unroll
+        for (int s = 16; s > 0; s >>= 1) top = max(top, __shfl_xor(top, s, 32));
+        if ((threadIdx.x & 31u) == 0u) s_max[threadIdx.x >> 5u] = top;
+        __syncthreads();
+#pragma unroll
+        for (uint32_t w = 0u; w < 8u; ++w) top = max(top, s_max[w]);
+        const int up = gain_exponent(top >> 7u);
+        const float gain = power_of_two(up);
+        if (threadIdx.x == 0u) out_scale[t] = power_of_two(-up);
+        const float norm = rotate ? gain * rocm_quant::kInvSqrt128 : gain;
+        if (d >= D) return;
+        float v[4];
+#pragma unroll
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            v[i] = bf16_value(bf16_bits(sum[i]));
+            if (signs != nullptr && rocm_quant::read_sign_bit(signs, d + i)) v[i] = -v[i];
+        }
+        if (rotate) rocm_quant::fwht_wave32_4x(v[0], v[1], v[2], v[3]);
+        struct Four {
+            _Float16 v[4];
+        } out;
+#pragma unroll
+        for (uint32_t i = 0u; i < 4u; ++i) out.v[packed_channel(i)] = static_cast<_Float16>(v[i] * norm);
+        reinterpret_cast<uint2*>(out_rot + static_cast<size_t>(t) * ldy)[d / 4u] = __builtin_bit_cast(uint2, out);
+        return;
+    }
     for (uint32_t i = threadIdx.x; i < D / 4u; i += 256u) {
         const uint32_t d = i * 4u;
         float sum[4] = {};
@@ -652,6 +775,57 @@ __device__ __forceinline__ float clamped_swiglu(float gate, float up, float limi
     return (gate / (1.0f + expf(-gate))) * up;
 }
 
+template <typename Decoder, bool kDown, uint32_t kBlocks, uint32_t kColumns>
+__global__ __launch_bounds__(32) void fitq2_expert_kernel_typed(const ExpertArgs a) {
+    constexpr uint32_t kOut = kDown ? kColumns : kColumns / 2u;
+    const uint32_t wt = blockIdx.y;
+    if (wt >= *a.tiles) return;
+    const uint32_t row = threadIdx.x & 15u;
+    const uint32_t half = threadIdx.x >> 4u;
+    const uint32_t count = a.tile_count[wt];
+    const uint32_t first = a.tile_first[wt];
+    const int32_t* slots = a.slots + first;
+    const ink::Qwen4FitqExpertDesc& d = a.descs[a.tile_expert[wt]];
+    const float centre = kDown ? d.dn_centre : d.gu_centre;
+    const uint32_t* streams = a.streams + (kDown ? d.dn_streams_off : d.gu_streams_off);
+    const _Float16* x = a.x + (kDown ? static_cast<size_t>(first) * a.ldx : 0u);
+    uint32_t row_at[kBlocks];
+#pragma unroll
+    for (uint32_t b = 0u; b < kBlocks; ++b) {
+        const uint32_t m = min(16u * b + row, count - 1u);
+        row_at[b] = (kDown ? m : static_cast<uint32_t>(slots[m]) / a.slots_per_x) * a.ldx * 2u;
+    }
+    const uint32_t blocks = (count + 15u) >> 4u;
+    F32x8 acc[kBlocks][kColumns] = {};
+    expert_rows<Decoder, kDown>(a, x, streams, centre, row_at, blocks, acc);
+    const uint32_t n = blockIdx.x * kOut * 16u + row;
+    const uint16_t* srow = a.srow + (kDown ? d.dn_srow_off : d.gu_srow_off) + n;
+    float scale[kColumns];
+#pragma unroll
+    for (uint32_t j = 0u; j < kColumns; ++j) {
+        const uint32_t at = j < kOut ? 16u * j : a.N + 16u * (j - kOut);
+        scale[j] = (kDown ? d.dn_unit : d.gu_unit) * __half2float(*reinterpret_cast<const __half*>(srow + at));
+    }
+#pragma unroll
+    for (uint32_t b = 0u; b < kBlocks; ++b) {
+        if (b >= blocks) break;
+#pragma unroll
+        for (uint32_t e = 0u; e < 8u; ++e) {
+            const uint32_t m = 16u * b + 2u * e + half;
+            if (m >= count) break;
+            const uint32_t slot = static_cast<uint32_t>(slots[m]);
+            const float gain = a.x_scale[kDown ? first + m : slot / a.slots_per_x];
+            Bf16* y = a.y + static_cast<size_t>(kDown ? slot : first + m) * a.N + n;
+#pragma unroll
+            for (uint32_t j = 0u; j < kOut; ++j) {
+                float v = acc[b][j][e] * (scale[j] * gain);
+                if constexpr (!kDown) v = clamped_swiglu(v, acc[b][j + kOut][e] * (scale[j + kOut] * gain), a.limit);
+                store_bf16(y + 16u * j, v);
+            }
+        }
+    }
+}
+
 template <bool kDown, uint32_t kBlocks, uint32_t kColumns>
 __global__ __launch_bounds__(32) void fitq2_expert_kernel(const ExpertArgs a) {
     constexpr uint32_t kOut = kDown ? kColumns : kColumns / 2u;
@@ -712,30 +886,39 @@ __global__ __launch_bounds__(32) void fitq2_expert_kernel(const ExpertArgs a) {
 uint32_t expert_tile_rows(uint32_t T) { return T > 256u ? 64u : (T > 32u ? 32u : 16u); }
 
 template <bool kDown, uint32_t kBlocks, uint32_t kColumns>
-void launch_expert_tiles(const ExpertArgs& a, uint32_t max_tiles, hipStream_t stream) {
+void launch_expert_tiles(const ExpertArgs& a, uint32_t max_tiles, hipStream_t stream, uint32_t uniform_code = 0u) {
     constexpr uint32_t kOut = 16u * (kDown ? kColumns : kColumns / 2u);
-    hipLaunchKernelGGL((fitq2_expert_kernel<kDown, kBlocks, kColumns>), dim3(a.N / kOut, max_tiles), 32, 0, stream, a);
+    const dim3 grid(a.N / kOut, max_tiles);
+    if (uniform_code == 10325u) {
+        hipLaunchKernelGGL((fitq2_expert_kernel_typed<rocm_quant::Fitq2Fq2p5Decoder, kDown, kBlocks, kColumns>), grid, 32, 0, stream, a);
+    } else if (uniform_code == 2030u) {
+        hipLaunchKernelGGL((fitq2_expert_kernel_typed<rocm_quant::Fitq2Fq3Decoder, kDown, kBlocks, kColumns>), grid, 32, 0, stream, a);
+    } else if (uniform_code == 10235u) {
+        hipLaunchKernelGGL((fitq2_expert_kernel_typed<rocm_quant::Fitq2Fq3p5Decoder, kDown, kBlocks, kColumns>), grid, 32, 0, stream, a);
+    } else {
+        hipLaunchKernelGGL((fitq2_expert_kernel<kDown, kBlocks, kColumns>), grid, 32, 0, stream, a);
+    }
 }
 
 template <bool kDown>
-void launch_expert_rows(const ExpertArgs& a, uint32_t max_tiles, uint32_t tile_rows, hipStream_t stream) {
+void launch_expert_rows(const ExpertArgs& a, uint32_t max_tiles, uint32_t tile_rows, hipStream_t stream, uint32_t uniform_code = 0u) {
     if ((a.N & 127u) != 0u) {
-        launch_expert_tiles<kDown, 4u, 2u - (kDown ? 1u : 0u)>(a, max_tiles, stream);
+        launch_expert_tiles<kDown, 4u, 2u - (kDown ? 1u : 0u)>(a, max_tiles, stream, uniform_code);
     } else if (tile_rows == 64u) {
-        launch_expert_tiles<kDown, 4u, 4u>(a, max_tiles, stream);
+        launch_expert_tiles<kDown, 4u, 4u>(a, max_tiles, stream, uniform_code);
     } else if (tile_rows == 32u) {
-        launch_expert_tiles<kDown, 2u, 8u>(a, max_tiles, stream);
+        launch_expert_tiles<kDown, 2u, 8u>(a, max_tiles, stream, uniform_code);
     } else if constexpr (kDown) {
         if (max_tiles >= 32u) {
-            launch_expert_tiles<true, 1u, 4u>(a, max_tiles, stream);
+            launch_expert_tiles<true, 1u, 4u>(a, max_tiles, stream, uniform_code);
         } else {
-            launch_expert_tiles<true, 1u, 2u>(a, max_tiles, stream);
+            launch_expert_tiles<true, 1u, 2u>(a, max_tiles, stream, uniform_code);
         }
     } else {
         if (max_tiles >= 32u && (a.N % 48u) == 0u) {
-            launch_expert_tiles<false, 1u, 6u>(a, max_tiles, stream);
+            launch_expert_tiles<false, 1u, 6u>(a, max_tiles, stream, uniform_code);
         } else {
-            launch_expert_tiles<false, 1u, 4u>(a, max_tiles, stream);
+            launch_expert_tiles<false, 1u, 4u>(a, max_tiles, stream, uniform_code);
         }
     }
 }
@@ -860,7 +1043,8 @@ void launch_hy4_fitq2_latent_moe_bf16(
     const uint16_t* gu_srow_f16, const uint32_t* gu_isigns, const uint32_t* dn_streams, const uint16_t* dn_srow_f16,
     const uint32_t* dn_isigns, float* x_rot, Bf16* act, float* act_rot, Bf16* routed, Bf16* out, uint32_t T,
     uint32_t K_top, uint32_t D, uint32_t inter, uint32_t gu_rot_in, uint32_t dn_rot_in, float swiglu_limit, hipStream_t stream,
-    Hy4StageHook stage, const uint32_t* out_isigns, float* out_rot, uint32_t out_rot_in) {
+    Hy4StageHook stage, const uint32_t* out_isigns, float* out_rot, uint32_t out_rot_in, uint32_t gu_uniform_code,
+    uint32_t dn_uniform_code) {
     const uint32_t slots = T * K_top;
     if (slots == 0u) return;
     auto& groups = rocm_quant::Fitq2MoeGroupScratch::instance();
@@ -903,11 +1087,17 @@ void launch_hy4_fitq2_latent_moe_bf16(
     a.N = inter;
     a.K = D;
     a.limit = swiglu_limit;
-    launch_expert_rows<false>(a, max_tiles, rows, stream);
+    launch_expert_rows<false>(a, max_tiles, rows, stream, gu_uniform_code);
     stage("moe_gate_up");
-    hipLaunchKernelGGL(
-        expert_rotate_kernel, dim3(slots), ((inter + 127u) >> 7u) * 32u, 0, stream, a, act, ids, descs, dn_isigns, act_rows.rows,
-        act_rows.scale, inter, act_rows.ld, dn_rot_in == 128u);
+    if (inter <= 1024u) {
+        hipLaunchKernelGGL(
+            (expert_rotate_wave_kernel<8u>), dim3((slots + 3u) >> 2u), 128, 0, stream, a, act, ids, descs, dn_isigns, act_rows.rows,
+            act_rows.scale, inter, act_rows.ld, dn_rot_in == 128u);
+    } else {
+        hipLaunchKernelGGL(
+            expert_rotate_kernel, dim3(slots), ((inter + 127u) >> 7u) * 32u, 0, stream, a, act, ids, descs, dn_isigns, act_rows.rows,
+            act_rows.scale, inter, act_rows.ld, dn_rot_in == 128u);
+    }
     stage("moe_act");
     a.x = act_rows.rows;
     a.x_scale = act_rows.scale;
@@ -917,7 +1107,7 @@ void launch_hy4_fitq2_latent_moe_bf16(
     a.y = routed;
     a.N = D;
     a.K = inter;
-    launch_expert_rows<true>(a, max_tiles, rows, stream);
+    launch_expert_rows<true>(a, max_tiles, rows, stream, dn_uniform_code);
     stage("moe_down");
     if (out_rot != nullptr && T <= 32u) {
         const PackedRows out_rows = packed_rows(out_rot, T, D);

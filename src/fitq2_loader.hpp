@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -607,8 +610,13 @@ inline void pack_layer_experts(
     size_t w1_stream_words = 0u;
     size_t w2_stream_words = 0u;
     std::string shared_w1_sign_in;
+    std::vector<std::string> w1_names(static_cast<size_t>(num_experts));
+    std::vector<std::string> w2_names(static_cast<size_t>(num_experts));
+    std::vector<size_t> w1_offs(static_cast<size_t>(num_experts));
+    std::vector<size_t> w2_offs(static_cast<size_t>(num_experts));
     for (int e = 0; e < num_experts; ++e) {
-        std::string w1_name, w2_name;
+        std::string& w1_name = w1_names[static_cast<size_t>(e)];
+        std::string& w2_name = w2_names[static_cast<size_t>(e)];
         resolve_names(e, w1_name, w2_name);
         const auto& gm = store.require(w1_name);
         const auto& dm = store.require(w2_name);
@@ -644,6 +652,8 @@ inline void pack_layer_experts(
                 throw std::runtime_error("FITQ 2.0 inconsistent expert rotation metadata: " + w1_name);
             }
         }
+        w1_offs[static_cast<size_t>(e)] = w1_stream_words;
+        w2_offs[static_cast<size_t>(e)] = w2_stream_words;
         w1_stream_words += store.part_nbytes(w1_name, "streams") / sizeof(uint32_t);
         w2_stream_words += store.part_nbytes(w2_name, "streams") / sizeof(uint32_t);
     }
@@ -674,63 +684,88 @@ inline void pack_layer_experts(
         }
     };
 
-    size_t w1_st_cur = 0u;
-    size_t w2_st_cur = 0u;
-    for (int e = 0; e < num_experts; ++e) {
-        std::string w1_name, w2_name;
-        resolve_names(e, w1_name, w2_name);
-        const auto& gm = store.require(w1_name);
-        const auto& dm = store.require(w2_name);
-        const uint32_t gci = code_idx_from_id(gm.code_id);
-        const uint32_t dci = code_idx_from_id(dm.code_id);
-        const Fitq2CodeDesc& gspec = FITQ2_CODE_TABLE[gci];
-        const Fitq2CodeDesc& dspec = FITQ2_CODE_TABLE[dci];
+    auto pack_range = [&](int e_begin, int e_end) {
+        for (int e = e_begin; e < e_end; ++e) {
+            const std::string& w1_name = w1_names[static_cast<size_t>(e)];
+            const std::string& w2_name = w2_names[static_cast<size_t>(e)];
+            const auto& gm = store.require(w1_name);
+            const auto& dm = store.require(w2_name);
+            const uint32_t gci = code_idx_from_id(gm.code_id);
+            const uint32_t dci = code_idx_from_id(dm.code_id);
+            const Fitq2CodeDesc& gspec = FITQ2_CODE_TABLE[gci];
+            const Fitq2CodeDesc& dspec = FITQ2_CODE_TABLE[dci];
 
-        Qwen4FitqExpertDesc desc{};
-        const size_t expect_gst_bytes = packed_stream_bytes(gspec, w1_rows, w1_cols);
-        const size_t gst_n = expect_gst_bytes / sizeof(uint32_t);
-        if (w1_st_cur + gst_n > out.gu_streams.size()) {
-            throw std::runtime_error("FITQ 2.0 expert w1 stream size overflow: " + w1_name);
-        }
-        desc.gu_streams_off = w1_st_cur;
-        desc.gu_srow_off = static_cast<size_t>(e) * static_cast<size_t>(w1_rows);
-        desc.gu_osigns_off = static_cast<size_t>(e) * w1_os_words;
-        desc.gu_code_id = use_dense_code_idx ? gci : static_cast<uint32_t>(gspec.code_id);
-        desc.gu_W = static_cast<uint32_t>(gspec.words());
-        desc.gu_unit = effective_unit(gm, gspec);
-        desc.gu_centre = gspec.centre;
+            Qwen4FitqExpertDesc desc{};
+            const size_t expect_gst_bytes = packed_stream_bytes(gspec, w1_rows, w1_cols);
+            const size_t gst_n = expect_gst_bytes / sizeof(uint32_t);
+            const size_t w1_st_cur = w1_offs[static_cast<size_t>(e)];
+            if (w1_st_cur + gst_n > out.gu_streams.size()) {
+                throw std::runtime_error("FITQ 2.0 expert w1 stream size overflow: " + w1_name);
+            }
+            desc.gu_streams_off = w1_st_cur;
+            desc.gu_srow_off = static_cast<size_t>(e) * static_cast<size_t>(w1_rows);
+            desc.gu_osigns_off = static_cast<size_t>(e) * w1_os_words;
+            desc.gu_code_id = use_dense_code_idx ? gci : static_cast<uint32_t>(gspec.code_id);
+            desc.gu_W = static_cast<uint32_t>(gspec.words());
+            desc.gu_unit = effective_unit(gm, gspec);
+            desc.gu_centre = gspec.centre;
 
-        copy_part(w1_name, "streams", out.gu_streams.data() + w1_st_cur, expect_gst_bytes);
-        w1_st_cur += gst_n;
-        store.read_srow_as_f16(w1_name, out.gu_srow.data() + desc.gu_srow_off, static_cast<size_t>(w1_rows));
-        if (out.gu_has_out_signs) {
-            copy_part(w1_name, "out_signs", out.gu_out_signs.data() + desc.gu_osigns_off, w1_os_words * sizeof(uint32_t));
-        }
+            copy_part(w1_name, "streams", out.gu_streams.data() + w1_st_cur, expect_gst_bytes);
+            store.read_srow_as_f16(w1_name, out.gu_srow.data() + desc.gu_srow_off, static_cast<size_t>(w1_rows));
+            if (out.gu_has_out_signs) {
+                copy_part(w1_name, "out_signs", out.gu_out_signs.data() + desc.gu_osigns_off, w1_os_words * sizeof(uint32_t));
+            }
 
-        const size_t expect_dst_bytes = packed_stream_bytes(dspec, w2_rows, w2_cols);
-        const size_t dst_n = expect_dst_bytes / sizeof(uint32_t);
-        if (w2_st_cur + dst_n > out.dn_streams.size()) {
-            throw std::runtime_error("FITQ 2.0 expert w2 stream size overflow: " + w2_name);
-        }
-        desc.dn_streams_off = w2_st_cur;
-        desc.dn_srow_off = static_cast<size_t>(e) * static_cast<size_t>(w2_rows);
-        desc.dn_osigns_off = static_cast<size_t>(e) * w2_os_words;
-        desc.dn_isigns_off = static_cast<size_t>(e) * w2_is_words;
-        desc.dn_code_id = use_dense_code_idx ? dci : static_cast<uint32_t>(dspec.code_id);
-        desc.dn_W = static_cast<uint32_t>(dspec.words());
-        desc.dn_unit = effective_unit(dm, dspec);
-        desc.dn_centre = dspec.centre;
+            const size_t expect_dst_bytes = packed_stream_bytes(dspec, w2_rows, w2_cols);
+            const size_t dst_n = expect_dst_bytes / sizeof(uint32_t);
+            const size_t w2_st_cur = w2_offs[static_cast<size_t>(e)];
+            if (w2_st_cur + dst_n > out.dn_streams.size()) {
+                throw std::runtime_error("FITQ 2.0 expert w2 stream size overflow: " + w2_name);
+            }
+            desc.dn_streams_off = w2_st_cur;
+            desc.dn_srow_off = static_cast<size_t>(e) * static_cast<size_t>(w2_rows);
+            desc.dn_osigns_off = static_cast<size_t>(e) * w2_os_words;
+            desc.dn_isigns_off = static_cast<size_t>(e) * w2_is_words;
+            desc.dn_code_id = use_dense_code_idx ? dci : static_cast<uint32_t>(dspec.code_id);
+            desc.dn_W = static_cast<uint32_t>(dspec.words());
+            desc.dn_unit = effective_unit(dm, dspec);
+            desc.dn_centre = dspec.centre;
 
-        copy_part(w2_name, "streams", out.dn_streams.data() + w2_st_cur, expect_dst_bytes);
-        w2_st_cur += dst_n;
-        store.read_srow_as_f16(w2_name, out.dn_srow.data() + desc.dn_srow_off, static_cast<size_t>(w2_rows));
-        if (out.dn_has_out_signs) {
-            copy_part(w2_name, "out_signs", out.dn_out_signs.data() + desc.dn_osigns_off, w2_os_words * sizeof(uint32_t));
+            copy_part(w2_name, "streams", out.dn_streams.data() + w2_st_cur, expect_dst_bytes);
+            store.read_srow_as_f16(w2_name, out.dn_srow.data() + desc.dn_srow_off, static_cast<size_t>(w2_rows));
+            if (out.dn_has_out_signs) {
+                copy_part(w2_name, "out_signs", out.dn_out_signs.data() + desc.dn_osigns_off, w2_os_words * sizeof(uint32_t));
+            }
+            if (out.dn_has_in_signs) {
+                copy_part(dm.sign_in, "bits", out.dn_in_signs.data() + desc.dn_isigns_off, w2_is_words * sizeof(uint32_t));
+            }
+            out.descs[static_cast<size_t>(e)] = desc;
         }
-        if (out.dn_has_in_signs) {
-            copy_part(dm.sign_in, "bits", out.dn_in_signs.data() + desc.dn_isigns_off, w2_is_words * sizeof(uint32_t));
+    };
+
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int n_threads = num_experts >= 32 ? std::min<int>(std::max<int>(1, static_cast<int>(hw > 0u ? hw : 8u)), std::min(16, num_experts)) : 1;
+    if (n_threads <= 1) {
+        pack_range(0, num_experts);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(n_threads));
+        std::mutex err_mu;
+        std::exception_ptr err;
+        for (int t = 0; t < n_threads; ++t) {
+            const int begin = (num_experts * t) / n_threads;
+            const int end = (num_experts * (t + 1)) / n_threads;
+            workers.emplace_back([&, begin, end]() {
+                try {
+                    pack_range(begin, end);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lk(err_mu);
+                    if (!err) err = std::current_exception();
+                }
+            });
         }
-        out.descs[static_cast<size_t>(e)] = desc;
+        for (auto& w : workers) w.join();
+        if (err) std::rethrow_exception(err);
     }
 }
 

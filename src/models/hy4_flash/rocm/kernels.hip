@@ -105,7 +105,7 @@ __device__ __forceinline__ void store_product(const GemmArgs& a, uint32_t m, uin
     }
 }
 
-template <typename XT, typename WT, uint32_t kRows, uint32_t kColumns>
+template <typename XT, typename WT, uint32_t kRows, uint32_t kColumns, bool kSplit = false>
 __global__ __launch_bounds__(32) void gemm_kernel(const GemmArgs a, uint32_t split_steps = 0u) {
     constexpr bool kSplitX = std::is_same_v<XT, float>;
     constexpr bool kSplitW = std::is_same_v<WT, float>;
@@ -116,16 +116,18 @@ __global__ __launch_bounds__(32) void gemm_kernel(const GemmArgs a, uint32_t spl
     const WT* w = static_cast<const WT*>(a.w) + a.batch_w * blockIdx.z;
     const uint32_t m0 = blockIdx.y * 16u * kRows;
     const uint32_t n0 = blockIdx.x * 16u * kColumns;
-    F32x8 sum[kRows][kColumns] = {};
+    F32x8 sum[kSplit ? kRows : 1u][kSplit ? kColumns : 1u] = {};
     F32x8 acc[kRows][kColumns] = {};
     for (uint32_t k = 0u, step = 0u; k < a.K; k += 16u, ++step) {
-        if (split_steps > 0u && step > 0u && step % split_steps == 0u) {
+        if constexpr (kSplit) {
+            if (split_steps > 0u && step > 0u && step % split_steps == 0u) {
 #pragma unroll
-            for (uint32_t i = 0u; i < kRows; ++i) {
+                for (uint32_t i = 0u; i < kRows; ++i) {
 #pragma unroll
-                for (uint32_t j = 0u; j < kColumns; ++j) {
-                    sum[i][j] += acc[i][j];
-                    acc[i][j] = F32x8{};
+                    for (uint32_t j = 0u; j < kColumns; ++j) {
+                        sum[i][j] += acc[i][j];
+                        acc[i][j] = F32x8{};
+                    }
                 }
             }
         }
@@ -154,12 +156,13 @@ __global__ __launch_bounds__(32) void gemm_kernel(const GemmArgs a, uint32_t spl
         if (n >= a.N) continue;
 #pragma unroll
         for (uint32_t i = 0u; i < kRows; ++i) {
-            sum[i][j] += acc[i][j];
+            F32x8 res = acc[i][j];
+            if constexpr (kSplit) res += sum[i][j];
 #pragma unroll
             for (uint32_t e = 0u; e < 8u; ++e) {
                 const uint32_t m = m0 + 16u * i + 2u * e + half;
                 if (m >= a.M) continue;
-                store_product(a, m, n, sum[i][j][e]);
+                store_product(a, m, n, res[e]);
             }
         }
     }
@@ -321,14 +324,23 @@ void launch_gemm(const GemmArgs& a, hipStream_t stream) {
             return;
         }
     }
+    const auto run_gemm = [&](auto rows_tag, auto cols_tag, dim3 grid) {
+        constexpr uint32_t kR = decltype(rows_tag)::value;
+        constexpr uint32_t kC = decltype(cols_tag)::value;
+        if (split_steps > 0u) {
+            hipLaunchKernelGGL((gemm_kernel<XT, WT, kR, kC, true>), grid, 32, 0, stream, a, split_steps);
+        } else {
+            hipLaunchKernelGGL((gemm_kernel<XT, WT, kR, kC, false>), grid, 32, 0, stream, a, 0u);
+        }
+    };
     if (a.M <= 16u) {
-        hipLaunchKernelGGL((gemm_kernel<XT, WT, 1u, 1u>), dim3(blocks_of(a.N, 16u), 1u, a.batch), 32, 0, stream, a, split_steps);
-    } else if (a.batch > 1u && a.N >= 128u) {
-        hipLaunchKernelGGL(
-            (gemm_kernel<XT, WT, 2u, 8u>), dim3(blocks_of(a.N, 128u), blocks_of(a.M, 32u), a.batch), 32, 0, stream, a, split_steps);
+        run_gemm(std::integral_constant<uint32_t, 1u>{}, std::integral_constant<uint32_t, 1u>{}, dim3(blocks_of(a.N, 16u), 1u, a.batch));
+    } else if (a.batch > 1u && a.N >= 64u) {
+        run_gemm(std::integral_constant<uint32_t, 2u>{}, std::integral_constant<uint32_t, 4u>{},
+                 dim3(blocks_of(a.N, 64u), blocks_of(a.M, 32u), a.batch));
     } else {
-        hipLaunchKernelGGL(
-            (gemm_kernel<XT, WT, 2u, 2u>), dim3(blocks_of(a.N, 32u), blocks_of(a.M, 32u), a.batch), 32, 0, stream, a, split_steps);
+        run_gemm(std::integral_constant<uint32_t, 2u>{}, std::integral_constant<uint32_t, 2u>{},
+                 dim3(blocks_of(a.N, 32u), blocks_of(a.M, 32u), a.batch));
     }
 }
 
@@ -471,9 +483,11 @@ __global__ __launch_bounds__(kIhcWaves * 32) void ihc_mix_kernel(
     }
 }
 
+constexpr uint32_t kIhcDecodeRows = 32u;
+
 struct IhcDecodeScratch {
-    static constexpr size_t kDotFloats = static_cast<size_t>(kIhcParts) * kIhcRows * 16u;
-    static constexpr size_t kSqFloats = static_cast<size_t>(kIhcParts) * kIhcRows * 2u;
+    static constexpr size_t kDotFloats = static_cast<size_t>(kIhcParts) * kIhcDecodeRows * 16u;
+    static constexpr size_t kSqFloats = static_cast<size_t>(kIhcParts) * kIhcDecodeRows * 2u;
     static float* get(hipStream_t stream) {
         int dev = 0;
         if (hipGetDevice(&dev) != hipSuccess) return nullptr;
@@ -499,6 +513,7 @@ struct IhcDecodeScratch {
     }
 };
 
+template <uint32_t kBlocks>
 __global__ __launch_bounds__(32) void ihc_mix_decode_part_kernel(
     const Bf16* __restrict__ x, const float* __restrict__ fn, float* __restrict__ partials, uint32_t rows, uint32_t mixes, uint32_t flat,
     uint32_t ldx) {
@@ -511,12 +526,13 @@ __global__ __launch_bounds__(32) void ihc_mix_decode_part_kernel(
     const uint32_t p = blockIdx.x;
     const uint32_t steps = flat / 16u;
     const uint32_t part_range = (steps + kIhcParts - 1u) / kIhcParts;
-    const uint32_t row_at = min(row, rows - 1u) * ldx * 2u;
+    uint32_t row_at[kBlocks];
+#pragma unroll
+    for (uint32_t b = 0u; b < kBlocks; ++b) row_at[b] = min(16u * b + row, rows - 1u) * ldx * 2u;
     const bool valid_mix = row < mixes;
-    F32x8 acc = {};
-    float square = 0.0f;
+    F32x8 acc[kBlocks] = {};
+    float square[kBlocks] = {};
     for (uint32_t step = p * part_range; step < min((p + 1u) * part_range, steps); ++step) {
-        const Bf16x16 v = load_row16<Bf16x16>(x + 16u * step, row_at);
         if (ld_r < mixes) {
             s_fn[ld_r][ld_c] = *reinterpret_cast<const float4*>(fn + static_cast<size_t>(ld_r) * flat + 16u * step + 4u * ld_c);
         }
@@ -525,19 +541,26 @@ __global__ __launch_bounds__(32) void ihc_mix_decode_part_kernel(
         }
         __builtin_amdgcn_wave_barrier();
         const Split16 f = valid_mix ? load_split16_vec(reinterpret_cast<const float*>(&s_fn[row][0])) : Split16{};
-        acc = wmma16(v, f.hi, acc);
-        acc = wmma16(v, f.lo, acc);
 #pragma unroll
-        for (uint32_t i = 0u; i < 8u; ++i) {
-            const float c = bf16_value(static_cast<uint16_t>(v[8u * half + i]));
-            square = fmaf(c, c, square);
+        for (uint32_t b = 0u; b < kBlocks; ++b) {
+            const Bf16x16 v = load_row16<Bf16x16>(x + 16u * step, row_at[b]);
+            acc[b] = wmma16(v, f.hi, acc[b]);
+            acc[b] = wmma16(v, f.lo, acc[b]);
+#pragma unroll
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                const float c = bf16_value(static_cast<uint16_t>(v[8u * half + i]));
+                square[b] = fmaf(c, c, square[b]);
+            }
         }
     }
     float* p_dot = partials;
     float* p_sq = partials + IhcDecodeScratch::kDotFloats;
 #pragma unroll
-    for (uint32_t e = 0u; e < 8u; ++e) p_dot[(p * kIhcRows + (2u * e + half)) * 16u + row] = acc[e];
-    p_sq[(p * kIhcRows + row) * 2u + half] = square;
+    for (uint32_t b = 0u; b < kBlocks; ++b) {
+#pragma unroll
+        for (uint32_t e = 0u; e < 8u; ++e) p_dot[(p * kIhcDecodeRows + 16u * b + (2u * e + half)) * 16u + row] = acc[b][e];
+        p_sq[(p * kIhcDecodeRows + 16u * b + row) * 2u + half] = square[b];
+    }
 }
 
 __global__ __launch_bounds__(128) void ihc_mix_decode_apply_kernel(
@@ -558,8 +581,8 @@ __global__ __launch_bounds__(128) void ihc_mix_decode_apply_kernel(
 #pragma unroll
             for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) {
                 const uint32_t p = w * kIhcSubParts + sub;
-                s0 += p_sq[(p * kIhcRows + r) * 2u];
-                s1 += p_sq[(p * kIhcRows + r) * 2u + 1u];
+                s0 += p_sq[(p * kIhcDecodeRows + r) * 2u];
+                s1 += p_sq[(p * kIhcDecodeRows + r) * 2u + 1u];
             }
             squares += s0 + s1;
         }
@@ -570,7 +593,7 @@ __global__ __launch_bounds__(128) void ihc_mix_decode_apply_kernel(
             for (uint32_t w = 0u; w < kIhcWaves; ++w) {
                 float wd = 0.0f;
 #pragma unroll
-                for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcRows + r) * 16u + c];
+                for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcDecodeRows + r) * 16u + c];
                 dot += wd;
             }
             s_pre[c] = sigmoid(dot * inv * scale[0] + base[c]) + hc_eps;
@@ -582,7 +605,7 @@ __global__ __launch_bounds__(128) void ihc_mix_decode_apply_kernel(
                 for (uint32_t w = 0u; w < kIhcWaves; ++w) {
                     float wd = 0.0f;
 #pragma unroll
-                    for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcRows + r) * 16u + hc + c];
+                    for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcDecodeRows + r) * 16u + hc + c];
                     dot += wd;
                 }
                 post[static_cast<size_t>(r) * hc + c] = magnitude * sigmoid(dot * inv * scale[1] + base[hc + c]) + hc_eps;
@@ -631,8 +654,8 @@ __global__ __launch_bounds__(256) void ihc_mix_decode_apply_norm_kernel(
 #pragma unroll
             for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) {
                 const uint32_t p = w * kIhcSubParts + sub;
-                s0 += p_sq[(p * kIhcRows + r) * 2u];
-                s1 += p_sq[(p * kIhcRows + r) * 2u + 1u];
+                s0 += p_sq[(p * kIhcDecodeRows + r) * 2u];
+                s1 += p_sq[(p * kIhcDecodeRows + r) * 2u + 1u];
             }
             squares += s0 + s1;
         }
@@ -643,7 +666,7 @@ __global__ __launch_bounds__(256) void ihc_mix_decode_apply_norm_kernel(
             for (uint32_t w = 0u; w < kIhcWaves; ++w) {
                 float wd = 0.0f;
 #pragma unroll
-                for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcRows + r) * 16u + c];
+                for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcDecodeRows + r) * 16u + c];
                 dot += wd;
             }
             s_pre[c] = sigmoid(dot * inv * scale[0] + base[c]) + hc_eps;
@@ -655,7 +678,7 @@ __global__ __launch_bounds__(256) void ihc_mix_decode_apply_norm_kernel(
                 for (uint32_t w = 0u; w < kIhcWaves; ++w) {
                     float wd = 0.0f;
 #pragma unroll
-                    for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcRows + r) * 16u + hc + c];
+                    for (uint32_t sub = 0u; sub < kIhcSubParts; ++sub) wd += p_dot[((w * kIhcSubParts + sub) * kIhcDecodeRows + r) * 16u + hc + c];
                     dot += wd;
                 }
                 post[static_cast<size_t>(r) * hc + c] = magnitude * sigmoid(dot * inv * scale[1] + base[hc + c]) + hc_eps;
@@ -1239,9 +1262,8 @@ __device__ __forceinline__ uint32_t key_index(const AttnArgs& a, int32_t cap, in
  * Writes the softmax weight times the latent scale of every key of one row for up to 32 heads, times `kRaise`. Each wave
  * scores `16 * kKeyTiles` keys. The denominator is a fixed-point sum, so it does not depend on the order of the keys.
  */
-template <uint32_t kKeyTiles>
+template <uint32_t kKeyTiles, uint32_t kHeadTiles = 2u>
 __global__ __launch_bounds__(1024) void fused_weights_kernel(const AttnArgs a, Bf16* weights, const float* sink, float scale) {
-    constexpr uint32_t kHeadTiles = 2u;
     constexpr uint32_t kHeads = 16u * kHeadTiles;
     __shared__ uint64_t s_sum[kMaxWaves][kHeads];
     float (*s_peak)[kHeads] = reinterpret_cast<float (*)[kHeads]>(s_sum);
@@ -1471,12 +1493,13 @@ AttnArgs rows_from(const AttnArgs& a, uint32_t t0, uint32_t n) {
  * Runs attention without draft blocks with BF16 weights in `scores`, in groups of rows that fit in `scores_floats`. The tile
  * counts trade waves per row for work per wave and do not change the result.
  */
-template <uint32_t kKeyTiles, uint32_t kChannelTiles>
+template <uint32_t kKeyTiles, uint32_t kChannelTiles, uint32_t kWeightHeadTiles = 2u>
 void launch_fused_attention(
     AttnArgs a, const float* sink, size_t scores_floats, float softmax_scale, hipStream_t stream, Hy4StageHook stage) {
     const uint32_t T = static_cast<uint32_t>(a.rows.T);
     a.n_keys = (a.n_keys + 15u) & ~15u;
     const uint32_t waves = blocks_of(a.n_keys, 16u * kKeyTiles);
+    const uint32_t weight_head_blocks = blocks_of(a.heads, 16u * kWeightHeadTiles);
     const uint32_t head_blocks = blocks_of(a.heads, 32u);
     const uint32_t group = static_cast<uint32_t>(std::min<size_t>(2u * scores_floats / (static_cast<size_t>(a.heads) * a.n_keys), T));
     if (group == 0u) throw std::invalid_argument("Hy4Flash ROCm: attention score scratch is too small");
@@ -1485,7 +1508,7 @@ void launch_fused_attention(
         const uint32_t n = std::min(group, T - t0);
         const AttnArgs g = rows_from(a, t0, n);
         hipLaunchKernelGGL(
-            (fused_weights_kernel<kKeyTiles>), dim3(head_blocks, n), 32u * waves, 0, stream, g, weights, sink, softmax_scale);
+            (fused_weights_kernel<kKeyTiles, kWeightHeadTiles>), dim3(weight_head_blocks, n), 32u * waves, 0, stream, g, weights, sink, softmax_scale);
         stage("fused_weights");
         hipLaunchKernelGGL(
             (fused_value_kernel<kChannelTiles>), dim3(a.kv_rank / (16u * kChannelTiles), n, head_blocks), 32, 0, stream, g, weights);
@@ -1528,7 +1551,7 @@ void launch_attention(
         return;
     }
     if (a.Q == 0u && T > 16u && a.n_keys <= kMaxWaves * 128u) {
-        launch_fused_attention<8u, 8u>(a, sink, scores_floats, softmax_scale, stream, stage);
+        launch_fused_attention<8u, 8u, 1u>(a, sink, scores_floats, softmax_scale, stream, stage);
         return;
     }
     if (a.Q == 0u && T <= 16u) {
@@ -2065,14 +2088,20 @@ void launch_hy4_ihc_pre(
     if (T == 0) return;
     if (hc > 8 || H % 16 != 0) throw std::invalid_argument("Hy4Flash ROCm: unsupported iHC shape");
     const uint32_t ld = ldx > 0u ? ldx : static_cast<uint32_t>(hc * H);
-    if (T <= static_cast<int>(kIhcRows)) {
+    if (T <= static_cast<int>(kIhcDecodeRows)) {
         float* partials = IhcDecodeScratch::get(stream);
         if (partials != nullptr) {
             const uint32_t mixes = static_cast<uint32_t>(post != nullptr ? 2 * hc : hc);
             const uint32_t flat = static_cast<uint32_t>(hc * H);
-            hipLaunchKernelGGL(
-                ihc_mix_decode_part_kernel, dim3(kIhcParts), 32, 0, stream, x, hc_fn, partials, static_cast<uint32_t>(T), mixes, flat,
-                ld);
+            if (T <= static_cast<int>(kIhcRows)) {
+                hipLaunchKernelGGL(
+                    (ihc_mix_decode_part_kernel<1u>), dim3(kIhcParts), 32, 0, stream, x, hc_fn, partials, static_cast<uint32_t>(T), mixes, flat,
+                    ld);
+            } else {
+                hipLaunchKernelGGL(
+                    (ihc_mix_decode_part_kernel<2u>), dim3(kIhcParts), 32, 0, stream, x, hc_fn, partials, static_cast<uint32_t>(T), mixes, flat,
+                    ld);
+            }
             if (norm_w != nullptr && H <= 3072) {
                 hipLaunchKernelGGL(
                     ihc_mix_decode_apply_norm_kernel, dim3(static_cast<uint32_t>(T)), 256, 0, stream, x, partials, hc_scale, hc_base,

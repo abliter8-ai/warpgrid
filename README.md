@@ -51,11 +51,11 @@ An independent Strix Halo run on **stock Crucible** serving **Honkware EXL3 4.10
 | Turn 2 | 620.4 tok/s | 22.8 tok/s | 90.7 s |
 | Turn 3 | 498.8 tok/s | 34.4 tok/s | 48.2 s |
 
-**Why FITQ 2.0 + RAM-resident INT4 Engram pulls ahead on a 128 GB Strix Halo:**
+**Why our `3.05 bpw` FITQ 2.0 build pulls ahead on a 128 GB Strix Halo:**
 
-1. **Prompt reading is 1.6×–2.0× faster (`958–1,006` vs `499–620 tok/s`):** Stock Crucible with BF16 NVMe Engram pays random SSD read latency during prompt ingestion and moves ~34% more bits per weight across the 256 GB/s LPDDR5X bus (`4.10` vs `3.05 bpw`). Keeping the `33 GB` INT4 Engram tables 100% resident in unified RAM and pairing FITQ 2.0 with our zero-spill 4K-chunk prefill kernels removes the disk bottleneck and roughly halves cold prompt wait times.
+1. **Prompt reading is 1.6×–2.0× faster (`958–1,006` vs `499–620 tok/s`):** Moving from `4.10` to `3.05 bpw` cuts main weight traffic across the 256 GB/s LPDDR5X bus by ~26–34%, and pairing FITQ 2.0 with our zero-spill 4K-chunk prefill kernels roughly halves cold prompt wait times. Keeping the `33 GB` INT4 Engram tables in unified RAM also removes SSD sensitivity on slower drives, though we have not yet run a controlled RAM-vs-NVMe Engram A/B on identical weights.
 2. **Higher worst-case decode floor (`23.0` plain vs `16.5 tok/s` plain):** On Turn 2 above (`90.7 s`), lower draft acceptance on a harder prompt pulled stock Crucible EXL3 down to `22.8 tok/s` *even with drafting on*. On this WarpGrid FITQ 2.0 fork, the **undrafted floor alone is already `23.0 tok/s`** — matching that drafted low point before DFly2.1 adds any speedup — while realistic `temp=0.6` thinking-on turns run `24.9–33.0 tok/s`, Cheblan P1–P6 averages `41.7 tok/s`, and greedy code reaches `41.8–47.9 tok/s`.
-3. **The honest trade-off:** EXL3 `4.10 bpw` + BF16 NVMe Engram carries higher weight precision and keeps the 33 GB Engram table off RAM (useful when memory is tighter). On a 128 GB Strix Halo, `3.05 bpw` FITQ 2.0 + RAM INT4 Engram still leaves `~25 GiB` free with `4 × 262K` FP8 KV, eliminates NVMe wear and lookup stutter, doubles prompt-reading speed, and retains **`37/40 (92.5%)`** on the frozen 16K `4×10` suite.
+3. **The honest trade-off:** EXL3 `4.10 bpw` + BF16 NVMe Engram carries higher weight precision and frees up ~33 GB of RAM for desktop apps (on a fast NVMe SSD, asynchronous Engram prefetching and row caching can hide most Engram lookup latency during decode anyway). On a dedicated 128 GB Strix Halo, `3.05 bpw` FITQ 2.0 + RAM INT4 Engram still leaves `~25 GiB` free with `4 × 262K` FP8 KV, roughly doubles prompt-reading speed, and retains **`37/40 (92.5%)`** on the frozen 16K `4×10` suite (isolated BF16-vs-INT4 Engram recall and RAM-vs-NVMe deltas have not yet been ablated).
 
 ## What changed on AMD Strix Halo
 

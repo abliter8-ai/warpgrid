@@ -10,6 +10,37 @@ Keeping all `83.58 GiB` of weights and INT4 Engram tables resident requires ~`95
 
 This is the [abliter8-ai](https://github.com/abliter8-ai) fork of [cglab-public/warpgrid](https://github.com/cglab-public/warpgrid/tree/4ab1566481e69be2c56c0b9064396516c82a1379) (`feat/hy41-gfx1151-hillclimb`), focused on zero-spill AMD RDNA 3.5 (`gfx1151`) ROCm performance for `Hy4.1-flash` FITQ 2.0. All other upstream backends (NVIDIA CUDA, Apple Metal 4, AMD CDNA 4 `gfx950`) and multi-model recipes remain intact — see [BENCHMARKS.md](./BENCHMARKS.md), [RECIPES.md](./RECIPES.md), and [CLI Reference](./docs/CLI_REFERENCE.md).
 
+## How it compares against base WarpGrid and Crucible
+
+All three FITQ 2.0 runs were measured on the same 128 GB AMD Strix Halo (Radeon 8060S, ROCm 7.2.4, `4 x 262K` FP8 KV, 100% RAM-resident INT4 Engram, Vision and tools enabled). Upstream Crucible `v0.59.1` EXL3 figures are from the [published Crucible v0.59.1 release](https://github.com/jaedync/crucible-strix-halo/releases/tag/v0.59.1) on Strix Halo 128 GB.
+
+Compares cold prompt reading (prefill) on the same 128 GB AMD Strix Halo (Radeon 8060S, ROCm 7.2.4) across four engine builds: this fork (auto chunk=4096, 3.7K HTTP), upstream WarpGrid (2K HTTP, chunk=1024), abliter8 Crucible v0.59.1 FITQ 2.0 (4K HTTP), and upstream Crucible v0.59.1 EXL3-4.0bpw release baseline (4K). Full boot, decode, and quality figures follow in the table.
+
+![abliter8 WarpGrid reached 1,006 tok/s cold prefill, ahead of upstream WarpGrid (986), abliter8 Crucible FITQ 2.0 (910), and upstream Crucible EXL3 (706).](./docs/abliter8/engines.png)
+
+| Engine and format | Cold prefill (tok/s) | Cold boot | Plain c=4 | 4x10 quality |
+| --- | --- | --- | --- | --- |
+| abliter8 WarpGrid (FITQ 2.0, this fork) | 1006.0 | 41-44 s | 60.9-62.5 tok/s | 37/40 (92.5%) |
+| Upstream WarpGrid 4ab1566 (FITQ 2.0) | 986.0 | 81-86 s | 54.1-59.2 tok/s | 35/40 (87.5%) |
+| abliter8 Crucible v0.59.1 (FITQ 2.0) | 909.8 | 53 s | 58.8 tok/s | 35/40 (87.5%) |
+| Upstream Crucible v0.59.1 (EXL3 4.0bpw) | 705.6 | not reported | 50.3 tok/s | not run |
+
+Moving from Crucible EXL3 to FITQ 2.0 lifts prompt reading by +29% in Crucible and +43% in this WarpGrid fork while cutting cold boot to 42 seconds and keeping all 545 kernels spill-free. [Tested kernel revision](https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de)
+
+| Metric | Upstream Crucible `v0.59.1` (`EXL3 4.0bpw`) | [abliter8 Crucible](https://github.com/abliter8-ai/crucible-strix-halo/tree/feat/hy4flash-fitq2-v0591) (`FITQ 2.0`) | Upstream WarpGrid (`4ab1566`, `FITQ 2.0`) | **abliter8 WarpGrid (`c83efa1`, this fork)** |
+| --- | ---: | ---: | ---: | ---: |
+| GPU register spills | — | **0** (`303` kernels) | 4 (`243–365` vspill) | **0** (`545` kernels) |
+| Cold startup | — | 53 s | 81.3–86.1 s | **41.4–43.6 s** |
+| Cold prefill (`2K–4K`) | 705.6 tok/s | 909.8–913.9 tok/s | 986.0–994.4 tok/s | **1,006.0 tok/s** (`1,012.6` pure 4K) |
+| Cold prefill (`~30K–32K`) | 643.8 tok/s | 866.2 tok/s | 903.6–914.9 tok/s | **958.4 tok/s** (`939.1` @ 60K, `882.0` @ 120K) |
+| Plain solo decode (`c=1`, no draft) | 16.5 tok/s | 20.8–21.0 tok/s | 22.8 tok/s | **22.9–23.0 tok/s** |
+| Plain batched decode (`c=4`, no draft) | 50.3 tok/s | 58.8 tok/s | 54.1–59.2 tok/s | **60.9–62.5 tok/s** |
+| Drafted solo code (`temp=0`, think off) | — | 42.0 tok/s | 49.0 tok/s *(boilerplate)* | **41.8–46.4 tok/s** (`47.9` boilerplate) |
+| Drafted `c=4` code (`temp=0`, think off) | 65.2 tok/s | 75.9 tok/s | 68.4–105.5 tok/s | **78.0 tok/s** (`105.1` boilerplate) |
+| Drafted `c=4` thinking (`temp=0`) | — | 52.8 tok/s | 69.8 tok/s | **74.1 tok/s** (`74.9` at `draft-k 5`) |
+| Realistic daily (`temp=0.6`, think on) | — | — | — | **24.9–33.0 solo · 60.5 `c=4`** |
+| Frozen 16K `4×10` quality | — | 35/40 (`87.5%`) | 35/40 (`87.5%`) | **37/40 (`92.5%`)** |
+
 ## What changed on AMD Strix Halo
 
 | Area | Upstream (`4ab1566`) | This fork (`c83efa1`) | Measured effect |

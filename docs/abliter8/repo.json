@@ -210,6 +210,74 @@
           "score": 8
         }
       ]
+    },
+    "engines": {
+      "type": "bars",
+      "title": "Engine comparison on Strix Halo",
+      "caption": "Hy4.1-flash · Radeon 8060S · 128 GB UMA · Cold 2K-4K prompt reading",
+      "alt": "abliter8 WarpGrid reached 1,006 tok/s cold prefill, ahead of upstream WarpGrid (986), abliter8 Crucible FITQ 2.0 (910), and upstream Crucible EXL3 (706).",
+      "method": "Compares cold prompt reading (prefill) on the same 128 GB AMD Strix Halo (Radeon 8060S, ROCm 7.2.4) across four engine builds: this fork (auto chunk=4096, 3.7K HTTP), upstream WarpGrid (2K HTTP, chunk=1024), abliter8 Crucible v0.59.1 FITQ 2.0 (4K HTTP), and upstream Crucible v0.59.1 EXL3-4.0bpw release baseline (4K). Full boot, decode, and quality figures follow in the table.",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+      "source_label": "Tested kernel revision",
+      "takeaway": "Moving from Crucible EXL3 to FITQ 2.0 lifts prompt reading by +29% in Crucible and +43% in this WarpGrid fork while cutting cold boot to 42 seconds and keeping all 545 kernels spill-free.",
+      "unit": "tok/s",
+      "places": 1,
+      "better": "higher",
+      "row_title": "Engine and format",
+      "series": [
+        {
+          "key": "prefill_tps",
+          "label": "Cold prefill"
+        }
+      ],
+      "columns": [
+        {
+          "key": "boot",
+          "label": "Cold boot"
+        },
+        {
+          "key": "plain_c4",
+          "label": "Plain c=4"
+        },
+        {
+          "key": "quality",
+          "label": "4x10 quality"
+        }
+      ],
+      "rows": [
+        {
+          "label": "abliter8 WarpGrid (FITQ 2.0, this fork)",
+          "short": "abliter8 WarpGrid",
+          "prefill_tps": 1006,
+          "boot": "41-44 s",
+          "plain_c4": "60.9-62.5 tok/s",
+          "quality": "37/40 (92.5%)"
+        },
+        {
+          "label": "Upstream WarpGrid 4ab1566 (FITQ 2.0)",
+          "short": "Upstream WarpGrid",
+          "prefill_tps": 986,
+          "boot": "81-86 s",
+          "plain_c4": "54.1-59.2 tok/s",
+          "quality": "35/40 (87.5%)"
+        },
+        {
+          "label": "abliter8 Crucible v0.59.1 (FITQ 2.0)",
+          "short": "abliter8 Crucible",
+          "prefill_tps": 909.8,
+          "boot": "53 s",
+          "plain_c4": "58.8 tok/s",
+          "quality": "35/40 (87.5%)"
+        },
+        {
+          "label": "Upstream Crucible v0.59.1 (EXL3 4.0bpw)",
+          "short": "Crucible EXL3",
+          "prefill_tps": 705.6,
+          "boot": "not reported",
+          "plain_c4": "50.3 tok/s",
+          "quality": "not run"
+        }
+      ]
     }
   },
   "revision_url": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",

@@ -1,0 +1,248 @@
+{
+  "version": 2,
+  "repo": "abliter8-ai/warpgrid",
+  "revision": "c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+  "reviewed_on": "2026-12-27",
+  "title": "warpgrid",
+  "type": "engine fork and ROCm kernel optimisation",
+  "description": "Zero-spill AMD Strix Halo (gfx1151) ROCm optimisations for Hy4.1-flash FITQ 2.0 on warpgrid.",
+  "hero": {
+    "display": "WARPGRID",
+    "subtitle": "Hy4.1-flash 185B FITQ 2.0  /  gfx1151",
+    "platform": "AMD Strix Halo  /  ROCm 7.2",
+    "provider_icon": "model.tencent",
+    "platform_icon": "platform.amd",
+    "expert_count": 512,
+    "experts_per_token": 16,
+    "source": "https://huggingface.co/abliter8-ai/Hy4.1-flash-FITQ2-3.05bpw",
+    "alt": "warpgrid on AMD Strix Halo ROCm. Sixteen of 512 routed experts activate per token in each mixture-of-experts layer."
+  },
+  "purpose": "Serve **Tencent Hy4.1-flash (185B total, 10B active)** in compressed FITQ 2.0 (`3.05 bpw`, `83.58 GiB`) on a **128 GB AMD Strix Halo** workstation with 100% memory-resident Engram tables, DFly2.1 speculative drafting, 27-layer vision, and `4 x 262K` FP8 context — booting in **42–43 seconds** (nearly half upstream's 81–86 s) and reading fresh prompts at **1,006 tok/s at 3.7K** through **882 tok/s at 120K** with **zero GPU register spills**.",
+  "limitations": "Keeping all `83.58 GiB` of weights and INT4 Engram tables resident requires ~`95.4 GiB` of unified memory (128 GB Strix Halo; 64 GB variants cannot hold this pack resident without NVMe offload). Real-world reply speed with default sampling (`temperature=0.6`) and thinking enabled sits at **25–33 tok/s** solo and **60.5 tok/s** across 4 mixed streams — lower than greedy (`temperature=0`) non-thinking boilerplate code peaks.",
+  "upstream": "https://github.com/cglab-public/warpgrid/tree/4ab1566481e69be2c56c0b9064396516c82a1379",
+  "support": [
+    {
+      "system": "AMD Strix Halo (Radeon 8060S, gfx1151) · 128 GB UMA · Linux ROCm 7.2.4",
+      "status": "Measured",
+      "detail": "Full unit tests (824/824), 0 register spills across 545 kernels, cold prefill to 120K, DRAFT_K 0..7 sweep, realistic sampling, Vision, tools, and 4x10 quality.",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de"
+    },
+    {
+      "system": "AMD Strix Halo 64 GB · Linux ROCm 7.2",
+      "status": "Limited",
+      "detail": "Fits smaller models; cannot keep the 83.58 GiB Hy4.1-flash FITQ 2.0 + resident Engram pack in memory.",
+      "source": "https://github.com/abliter8-ai/warpgrid/blob/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de/src/models/hy4_flash/rocm/loader.hip#L625-L633"
+    },
+    {
+      "system": "NVIDIA CUDA / Apple Metal / CDNA 4 (gfx950)",
+      "status": "Upstream unchanged",
+      "detail": "Retained verbatim from upstream cglab-public/warpgrid 4ab1566; not re-benchmarked on this branch.",
+      "source": "https://github.com/cglab-public/warpgrid/tree/4ab1566481e69be2c56c0b9064396516c82a1379"
+    }
+  ],
+  "checks": [
+    {
+      "title": "Build and run the unit test suite (no weights required)",
+      "requires": "Linux x86_64 with ROCm 7.x (`hipcc`, `hipBLAS`, `hipBLASLt`, `liburing`), `g++` (C++20), and an AMD `gfx1151` GPU. Runs in under two minutes with zero model downloads.",
+      "command": "git clone -b feat/hy41-gfx1151-hillclimb https://github.com/abliter8-ai/warpgrid.git\ncd warpgrid\nmake -j16 ROCM=1 ROCM_ARCH=gfx1151 warpgrid tests/test_host \\\n  tests/test_hy4_flash_rocm tests/test_hy4_flash_rocm_kv tests/test_hy4_flash_rocm_vision\n./tests/test_host\n./tests/test_hy4_flash_rocm\n./tests/test_hy4_flash_rocm_kv\n./tests/test_hy4_flash_rocm_vision",
+      "expected": "Expect `Host tests: 741 passed, 0 failed`, `Hy4Flash ROCm kernels: 62 PASS, 0 FAIL`, `Hy4Flash ROCm KV: 11 PASS, 0 FAIL`, and `Hy4Flash ROCm vision: 10 PASS, 0 FAIL` (`824/824` total). This verifies bit-exact single-row vs batched kernel parity.",
+      "status": "Executed and verified on AMD Radeon 8060S (gfx1151, ROCm 7.2.4) at revision c83efa10bb8a6521e9a4b5f6bd788978a37dd0de.",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de"
+    }
+  ],
+  "licence": "Apache License 2.0 — see [LICENSE](./LICENSE). Upstream engine credit: [cglab-public/warpgrid](https://github.com/cglab-public/warpgrid/tree/4ab1566481e69be2c56c0b9064396516c82a1379). Model weights carry their own licence terms; check the [Hy4.1-flash checkpoint](https://huggingface.co/abliter8-ai/Hy4.1-flash-FITQ2-3.05bpw) before redistribution.",
+  "charts": {
+    "prefill": {
+      "type": "bars",
+      "title": "Cold prompt reading speed",
+      "caption": "Hy4.1-flash FITQ 2.0 (3.05 bpw) · Radeon 8060S · 128 GB UMA · auto chunk=4096 · HTTP",
+      "alt": "Cold HTTP prompt reading reached 1,005.98 tok/s at 3.7K tokens and stayed at 882.02 tok/s at 120.5K tokens.",
+      "method": "Measured end-to-end over HTTP on a single 128 GB Strix Halo (Radeon 8060S, ROCm 7.2.4) with auto-selected chunk=4096, 4x262K FP8 KV cache, resident INT4 Engram tables, and unique prompts per depth (0 cached tokens except 20 boilerplate tokens at 7.4K).",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+      "source_label": "Tested kernel revision",
+      "takeaway": "Prompt reading stays above 939 tok/s all the way to 60K tokens (63.6 s wait) and 882 tok/s at 120K tokens (136.6 s wait). Pure engine-only 4K prefill without HTTP overhead measures 1,012.6 tok/s.",
+      "unit": "tok/s",
+      "places": 1,
+      "better": "higher",
+      "row_title": "Prompt depth",
+      "series": [
+        {
+          "key": "pp_tps",
+          "label": "Cold HTTP prefill"
+        }
+      ],
+      "columns": [
+        {
+          "key": "wait",
+          "label": "Wait to first token"
+        }
+      ],
+      "rows": [
+        {
+          "label": "3,719 tokens",
+          "short": "3.7K",
+          "pp_tps": 1006,
+          "wait": "3.7 s"
+        },
+        {
+          "label": "7,399 tokens",
+          "short": "7.4K",
+          "pp_tps": 984.2,
+          "wait": "7.5 s"
+        },
+        {
+          "label": "21,799 tokens",
+          "short": "21.8K",
+          "pp_tps": 951.8,
+          "wait": "22.9 s"
+        },
+        {
+          "label": "29,479 tokens",
+          "short": "29.5K",
+          "pp_tps": 958.4,
+          "wait": "30.8 s"
+        },
+        {
+          "label": "59,759 tokens",
+          "short": "59.8K",
+          "pp_tps": 939.1,
+          "wait": "63.6 s"
+        },
+        {
+          "label": "120,479 tokens",
+          "short": "120.5K",
+          "pp_tps": 882,
+          "wait": "136.6 s"
+        }
+      ]
+    },
+    "solo": {
+      "type": "bars",
+      "title": "Single-user reply speed",
+      "caption": "Hy4.1-flash FITQ 2.0 · Radeon 8060S · 128 GB UMA · c=1 · 512 tokens",
+      "alt": "DFly2.1 drafting lifted single-user speed from 23 tok/s plain to 30-42 tok/s greedy and 25-29 tok/s under default temp=0.6 sampling.",
+      "method": "Compares single-user (c=1) wall-clock generation speed with DFly2.1 drafting (draft-k 4, balanced default) against plain decoding (draft-k 0) across both upstream-comparable greedy (temp=0) runs and realistic default-sampling (temp=0.6, top_p=0.95, thinking on) runs on 512-token completions.",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+      "source_label": "Tested kernel revision",
+      "takeaway": "Greedy non-thinking code matches upstream benchmark style (41.8 tok/s on complex code, up to 46.4 tok/s at draft-k 6 and 47.9 tok/s on boilerplate). Expect 25-29 tok/s solo in real short-prompt chats (and 33.0 tok/s at 28.7K context) with temperature 0.6 and thinking enabled.",
+      "unit": "tok/s",
+      "places": 1,
+      "better": "higher",
+      "row_title": "Workload",
+      "series": [
+        {
+          "key": "draft_k4",
+          "label": "DFly2.1 (k=4)"
+        },
+        {
+          "key": "plain_k0",
+          "label": "Plain (k=0)"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Code · thinking off · temp 0",
+          "short": "Code (greedy)",
+          "draft_k4": 41.8,
+          "plain_k0": 22.9
+        },
+        {
+          "label": "Maths · thinking on · temp 0",
+          "short": "Maths (greedy)",
+          "draft_k4": 40.4,
+          "plain_k0": 23
+        },
+        {
+          "label": "Prose · thinking off · temp 0",
+          "short": "Prose (greedy)",
+          "draft_k4": 30.3,
+          "plain_k0": 23
+        },
+        {
+          "label": "Code · thinking on · temp 0",
+          "short": "Code think (t=0)",
+          "draft_k4": 30.2,
+          "plain_k0": 23
+        },
+        {
+          "label": "Code · thinking on · temp 0.6",
+          "short": "Code (t=0.6)",
+          "draft_k4": 29.1,
+          "plain_k0": 23
+        },
+        {
+          "label": "Prose · thinking on · temp 0.6",
+          "short": "Prose (t=0.6)",
+          "draft_k4": 24.9,
+          "plain_k0": 23
+        }
+      ]
+    },
+    "tasks": {
+      "type": "tasks",
+      "title": "Task results",
+      "caption": "Hy4.1-flash FITQ 2.0 (3.05 bpw) · Radeon 8060S · 16K budget · c=4 · draft-k 4",
+      "alt": "37 of 40 correct overall (92.5%): 10/10 on maths and STEM knowledge, 9/10 on instructions and tools, and 8/10 on coding.",
+      "method": "Frozen 4x10 evaluation (40 tasks across LiveCodeBench v6, MATH-500, MMLU-Pro STEM, and IFEval + Tool calling) run at concurrency 4 with a 16,384-token budget and 600-second timeout per item on Radeon 8060S (draft-k 4, auto chunk=4096, FP8 KV, resident INT4 Engram).",
+      "source": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+      "source_label": "Tested kernel revision",
+      "takeaway": "37 of 38 completed items passed (97.4%, zero truncation stalls). All 4/4 tool-calling items passed; the 2 coding misses hit the 600 s per-item timeout and 1 instruction item missed a strict lipogram constraint. Ten questions per category is a compact check — test your own workload before deploying.",
+      "per_category": 10,
+      "rows": [
+        {
+          "label": "Maths (MATH-500)",
+          "short": "Maths",
+          "score": 10
+        },
+        {
+          "label": "Science and technical knowledge (MMLU-Pro STEM)",
+          "short": "Technical knowledge",
+          "score": 10
+        },
+        {
+          "label": "Following instructions and using tools (IFEval + Tool)",
+          "short": "Instructions and tools",
+          "score": 9
+        },
+        {
+          "label": "Coding (LiveCodeBench v6)",
+          "short": "Coding",
+          "score": 8
+        }
+      ]
+    }
+  },
+  "revision_url": "https://github.com/abliter8-ai/warpgrid/tree/c83efa10bb8a6521e9a4b5f6bd788978a37dd0de",
+  "assets_used": [
+    {
+      "id": "brand.wordmark",
+      "label": "abliter8 wordmark",
+      "url": "https://artifacts.abliter8.ai/assets/brand/logo-mark-red.png",
+      "sha256": "dd7c0ec2e9eec30e8b734c358a84d4604dcb39a8a75f5458803ba7743d1265da"
+    },
+    {
+      "id": "brand.bitcount",
+      "label": "Bitcount Grid Single",
+      "url": "https://artifacts.abliter8.ai/assets/fonts/BitcountGridSingle.ttf",
+      "sha256": "34b019141e782d148ae1b71efc6966a27c5af9ad2a5d27f1e3e3de45cfc1b25a"
+    },
+    {
+      "id": "brand.github-sharing-card",
+      "label": "GitHub social template",
+      "url": "https://artifacts.abliter8.ai/a8-github/github-sharing-card.png",
+      "sha256": "723363f90af33cdf1d07322d082a66f4e2595d1f26edc75b935e9084bc351ea3"
+    },
+    {
+      "id": "platform.amd",
+      "label": "AMD",
+      "url": "https://get.abliter8.ai/doc-assets/other_icons/amd.png",
+      "sha256": "d7d862c417b94dcb1c19bc15de1c233b241710a2fcb40e516282c9bcda32882a"
+    },
+    {
+      "id": "model.tencent",
+      "label": "Tencent",
+      "url": "https://get.abliter8.ai/doc-assets/other_icons/tencent.png",
+      "sha256": "99ef4ee6bd05ea41194980aae95dbe8588942d3fda0f7ec2d1f61df0250729c7"
+    }
+  ]
+}
